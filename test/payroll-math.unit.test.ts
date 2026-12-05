@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {calculateGrossLines,payrollLineCents,localWeekKey,crossesLocalWorkweek} from '../src/modules/employees/payroll-math.js';
+import {calculateGrossLines,payrollLineCents,localWeekKey,crossesLocalWorkweek,splitLocalWorkweeks} from '../src/modules/employees/payroll-math.js';
 
 test('integer-cent gross payroll rounds and splits overtime after 40 clock-in-week hours',()=>{
   const person='person-A';
@@ -59,4 +59,13 @@ test('cross-week detection includes carry-in shifts and excludes exact clock-out
   assert.equal(crossesLocalWorkweek(start,new Date('2026-12-07T05:00:01Z')),true);
   assert.equal(crossesLocalWorkweek(new Date('2026-12-07T05:00:00Z'),new Date('2026-12-07T10:00:00Z')),false);
   assert.throws(()=>crossesLocalWorkweek(start,start));
+});
+
+test('overnight segments conserve time and reject ambiguous breaks',()=>{
+ const start=new Date('2026-12-07T03:00:00Z'),end=new Date('2026-12-07T09:00:00Z');
+ const segments=splitLocalWorkweeks(start,end,0);
+ assert.deepEqual(segments.map(s=>s.workedSeconds),[7200,14400]);
+ assert.equal(segments[0]?.end.toISOString(),'2026-12-07T05:00:00.000Z');
+ assert.throws(()=>splitLocalWorkweeks(start,end,900),/break allocation/);
+ assert.equal(splitLocalWorkweeks(start,new Date('2026-12-07T05:00:00Z'),900)[0]?.workedSeconds,6300);
 });

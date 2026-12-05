@@ -18,8 +18,8 @@ export function statementHtml(payment:{id:string;status:string;statement:any;net
  <table><tbody>${rows([['Gross wages',a.gross_cents],['Tax withholding',a.total_withholding_cents],['Voluntary deductions',a.voluntary_deductions_cents],['Non-taxable reimbursements',a.reimbursement_cents],[payment.status==='reversed'?'Original net payment — reversed':'Net paid',payment.netPaidCents]])}</tbody></table>
  <p>Payment method: ${esc(payment.method.replaceAll('_',' '))}<br>Payment reference: ${esc(payment.reference)}</p>
  <h2>Hourly Earnings</h2><p>Total hours: ${esc(hours(s.regularSeconds+s.overtimeSeconds))}; hours above forty in a workweek: ${esc(hours(s.overtimeSeconds))}.</p>
- <table><thead><tr><th>Week starting</th><th>Base hourly rate</th><th>Regular hours</th><th>Overtime hours</th><th>Overtime rate</th><th>Wages</th></tr></thead><tbody>
- ${s.earnings.map((e:any)=>`<tr><td>${esc(e.weekStarting)}</td><td>${esc(money(e.hourlyCents))}</td><td>${esc(hours(e.regularSeconds))}</td><td>${esc(hours(e.overtimeSeconds))}</td><td>${esc(money(e.hourlyCents*e.overtimeMultiplierBps/10000))}</td><td>${esc(money(e.regularCents+e.overtimeCents))}</td></tr>`).join('')}</tbody></table>
+ <table><thead><tr><th>Week starting</th><th>Base hourly rate</th><th>Regular hours</th><th>Overtime hours</th><th>Effective overtime rate</th><th>Wages</th></tr></thead><tbody>
+ ${s.earnings.map((e:any)=>`<tr><td>${esc(e.weekStarting)}</td><td>${esc(money(e.hourlyCents))}</td><td>${esc(hours(e.regularSeconds))}</td><td>${esc(hours(e.overtimeSeconds))}</td><td>${e.overtimeSeconds?esc(money(e.overtimeCents*3600/e.overtimeSeconds)):'—'}</td><td>${esc(money(e.regularCents+e.overtimeCents))}</td></tr>`).join('')}</tbody></table>
  ${(s.ptoEarnings??[]).length?`<h2>Paid Leave — PTO and Sick</h2>
  <p class="note">PTO and sick leave are paid at the base hourly rate and included in gross taxable wages, but are not time worked for overtime or additional leave accrual.</p>
  <table><thead><tr><th>Leave type</th><th>Leave date</th><th>Paid hours</th><th>Base hourly rate</th><th>Paid wages</th></tr></thead><tbody>

@@ -1,5 +1,5 @@
 // Monetary arithmetic uses integer cents and seconds, without floating-point dollar math.
-// Ordinary hourly wages only. Service rejects shifts crossing a workweek boundary.
+// Ordinary hourly wages only. Cross-workweek segments must be independently allocable.
 // Other regular-rate compensation still requires independent review.
 export type PayInput = {
   id:string;
@@ -45,7 +45,34 @@ export function crossesLocalWorkweek(start:Date,end:Date){
     throw new Error('Invalid shift interval');
   return localWeekKey(start)!==localWeekKey(new Date(end.getTime()-1));
 }
-export function calculateGrossLines(allEntries:PayInput[]):PayCalculated[]{
+export function splitLocalWorkweeks(start:Date,end:Date,unpaidSeconds:number){
+  if(!Number.isSafeInteger(unpaidSeconds)||unpaidSeconds<0)throw new Error('Invalid break duration');
+  const crosses=crossesLocalWorkweek(start,end);
+  const total=Math.round((end.getTime()-start.getTime())/1000)-unpaidSeconds;
+  if(total<=0)throw new Error('Invalid worked time');
+  if(!crosses)return [{start,end,workedSeconds:total}];
+  if(unpaidSeconds)throw new Error('Cross-week unpaid break allocation requires review');
+  const result:{start:Date;end:Date;workedSeconds:number}[]=[];
+  const origin=start.getTime(),finish=end.getTime();
+  let cursor=origin;
+  while(cursor<finish){
+    const key=localWeekKey(new Date(cursor));
+    let lo=cursor,hi=finish;
+    if(localWeekKey(new Date(finish-1))===key)lo=finish;
+    else{
+      while(hi-lo>1){
+        const mid=lo+Math.floor((hi-lo)/2);
+        if(localWeekKey(new Date(mid))===key)lo=mid;else hi=mid;
+      }
+      lo=hi;
+    }
+    const seconds=Math.round((lo-origin)/1000)-Math.round((cursor-origin)/1000);
+    if(seconds>0)result.push({start:new Date(cursor),end:new Date(lo),workedSeconds:seconds});
+    cursor=lo;
+  }
+  return result;
+}
+export function calculateGrossLines<T extends PayInput>(allEntries:T[]):(T&PayCalculated)[]{
   const ordered=[...allEntries].sort((a,b)=>a.clockInAt.getTime()-b.clockInAt.getTime()||
     a.id.localeCompare(b.id));
   type Week={seconds:number;straightRateSeconds:bigint;used:number;premiumPaid:number;overtimeUsed:number};

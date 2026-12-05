@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {HttpError} from '../../lib/http-error.js';
 import {assertBusinessUnitPermission} from '../access/authorization.service.js';
 import {employeeSelf} from './employee-scheduling.service.js';
-import {calculateGrossLines,localWeekKey,crossesLocalWorkweek,type PayInput} from './payroll-math.js';
+import {calculateGrossLines,localWeekKey,splitLocalWorkweeks,type PayInput} from './payroll-math.js';
 import {payrollPtoInputs} from './payroll-pto.service.js';
 import {separationInputs} from './payroll-separation.service.js';
 
@@ -37,7 +37,7 @@ export function validatePeriod(start:string,end:string){
 export type RateRow={id:string;employee_id:string;business_unit_id:string;
   effective_on:string;hourly_cents:string;overtime_multiplier_bps:number;notes:string|null};
 type TimeRow={id:string;employee_id:string;business_unit_id:string;user_id:string|null;
-  clock_in_at:Date;clock_out_at:Date|null;worked_seconds:string;
+  clock_in_at:Date;clock_out_at:Date|null;worked_seconds:string;unpaid_break_seconds:number;
   review_status:string};
 type RunRow={id:string;legal_entity_id:string;business_unit_id:string;
   period_start:string;period_end:string;status:string;gross_cents:string;
@@ -101,10 +101,10 @@ async function getLines(c:PoolClient,runId:string){
       l.hourly_cents::text,l.overtime_multiplier_bps,
       l.regular_seconds::text,l.overtime_seconds::text,
       l.regular_cents::text,l.overtime_cents::text,l.gross_cents::text,
-      t.clock_in_at,t.clock_out_at
+      l.segment_start_at AS clock_in_at,l.segment_end_at AS clock_out_at
     FROM payroll_run_lines l
     JOIN employees e ON e.id=l.employee_id JOIN employee_time_entries t ON t.id=l.time_entry_id
-    WHERE l.payroll_run_id=$1 ORDER BY e.display_name,t.clock_in_at,l.id`,[runId]);
+    WHERE l.payroll_run_id=$1 ORDER BY e.display_name,l.segment_start_at,l.id`,[runId]);
   return r.rows.map(mapLine);
 }
 function summaries(lines:ReturnType<typeof mapLine>[]){
@@ -140,7 +140,7 @@ export async function setPayrollRate(userId:string,unit:string,input:z.infer<typ
     if(!person.rows[0])throw new HttpError(404,'EMPLOYEE_NOT_FOUND','Employee not found in this business.');
     const active=await c.query(`SELECT 1 FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.payroll_run_id
       JOIN employee_time_entries t ON t.id=l.time_entry_id
-      WHERE l.employee_id=$1 AND t.clock_in_at >=
+      WHERE l.employee_id=$1 AND l.segment_end_at >
       ($2::date::timestamp AT TIME ZONE 'America/Detroit') AND r.status<>'void' LIMIT 1`,
       [input.employeeId,input.effectiveOn]);
     const usedPto=await c.query(`SELECT 1 FROM payroll_run_pto_lines p JOIN payroll_runs r ON r.id=p.payroll_run_id
@@ -183,7 +183,7 @@ async function payrollInputs(c:PoolClient,unit:string,entity:string,start:string
   // *same* weekly threshold. Unapproved hours prevent a run from closing.
   const rows=await c.query<TimeRow>(`
     SELECT t.id,t.employee_id,t.business_unit_id,e.user_id,t.clock_in_at,
-      t.clock_out_at,t.review_status,
+      t.clock_out_at,t.review_status,t.unpaid_break_seconds,
       GREATEST(0,round(EXTRACT(EPOCH FROM(t.clock_out_at-t.clock_in_at))-
         t.unpaid_break_seconds))::bigint::text AS worked_seconds
     FROM employee_time_entries t
@@ -199,11 +199,7 @@ async function payrollInputs(c:PoolClient,unit:string,entity:string,start:string
   if(involved.some(t=>t.review_status!=='approved'||!t.clock_out_at))
     throw new HttpError(409,'PAYROLL_TIME_UNAPPROVED',
       'Every time entry for these employees in this pay period must be closed and approved.');
-  // Current schema assigns an entire time entry to one payroll register.
-  // Never silently assign a cross-week shift to its clock-in week.
-  if(involved.some(t=>crossesLocalWorkweek(t.clock_in_at,t.clock_out_at!)))
-    throw new HttpError(409,'PAYROLL_WORKWEEK_SPLIT_REQUIRED',
-      'A shift crosses a workweek boundary. Reviewed time segmentation is required before payroll.');
+
   const target=involved.filter(t=>t.business_unit_id===unit);
   if(!target.length&&!allowEmpty)throw new HttpError(409,'PAYROLL_NO_HOURS',
     'No approved, completed hours belong to this business in the period.');
@@ -214,22 +210,33 @@ async function payrollInputs(c:PoolClient,unit:string,entity:string,start:string
     WHERE employee_id=ANY($1::uuid[]) AND effective_on<$2
     ORDER BY employee_id,effective_on DESC FOR SHARE`,[ids,end]);
   const keyOf=(t:TimeRow)=>t.user_id?'user:'+t.user_id:'employee:'+t.employee_id;
-  const payInputs:PayInput[]=involved.map(t=>{
-    const day=new Intl.DateTimeFormat('en-CA',{
-      year:'numeric',month:'2-digit',day:'2-digit',timeZone:'America/Detroit',
-    }).format(t.clock_in_at);
-    const rate=rateRows.rows.find(r=>r.employee_id===t.employee_id&&r.business_unit_id===t.business_unit_id&&r.effective_on<=day);
-    if(!rate)
-      throw new HttpError(409,'PAYROLL_RATE_MISSING',
-        'An employee has approved hours but no verified hourly rate effective on their shift date, including linked business units.');
-    const workedSeconds=asNum(t.worked_seconds);
-    if(!Number.isSafeInteger(workedSeconds)||workedSeconds<=0)
-      throw new HttpError(409,'PAYROLL_INVALID_HOURS','Approved time entries must have positive worked seconds.');
-    return{id:t.id,employeeId:t.employee_id,businessUnitId:t.business_unit_id,
-      clockInAt:t.clock_in_at,workedSeconds,personKey:keyOf(t),
-      rateId:rate.id,hourlyCents:asNum(rate.hourly_cents),
-      multiplierBps:rate.overtime_multiplier_bps};
+  const payInputs:(PayInput&{timeEntryId:string;segmentEndAt:Date})[]=[];
+  const dateFormatter=new Intl.DateTimeFormat('en-CA',{
+    year:'numeric',month:'2-digit',day:'2-digit',timeZone:'America/Detroit',
   });
+  for(const t of involved){
+    let segments:ReturnType<typeof splitLocalWorkweeks>;
+    try{segments=splitLocalWorkweeks(t.clock_in_at,t.clock_out_at!,Number(t.unpaid_break_seconds));}
+    catch{throw new HttpError(409,'PAYROLL_WORKWEEK_SPLIT_REQUIRED',
+      'Approved shift or cross-week unpaid break needs reviewed time allocation.');}
+    if(segments.reduce((n,x)=>n+x.workedSeconds,0)!==asNum(t.worked_seconds))
+      throw new HttpError(409,'PAYROLL_INVALID_HOURS','Segmented hours do not reconcile to approved time.');
+    for(const segment of segments){
+      const week=localWeekKey(segment.start);
+      if(week<start||week>=end)continue;
+      const day=dateFormatter.format(segment.start);
+      const lastDay=dateFormatter.format(new Date(segment.end.getTime()-1));
+      const rates=rateRows.rows.filter(r=>r.employee_id===t.employee_id&&r.business_unit_id===t.business_unit_id);
+      const rate=rates.find(r=>r.effective_on<=day);
+      if(!rate)throw new HttpError(409,'PAYROLL_RATE_MISSING','Missing verified hourly rate for shift segment.');
+      if(rates.some(r=>r.effective_on>day&&r.effective_on<=lastDay))
+        throw new HttpError(409,'PAYROLL_RATE_SPLIT_REQUIRED','Rate changes inside a segment require review.');
+      payInputs.push({id:t.id+':'+segment.start.toISOString(),timeEntryId:t.id,
+        employeeId:t.employee_id,businessUnitId:t.business_unit_id,clockInAt:segment.start,
+        segmentEndAt:segment.end,workedSeconds:segment.workedSeconds,personKey:keyOf(t),
+        rateId:rate.id,hourlyCents:asNum(rate.hourly_cents),multiplierBps:rate.overtime_multiplier_bps});
+    }
+  }
   return calculateGrossLines(payInputs).filter(x=>x.businessUnitId===unit);
 }
 async function accountPair(c:PoolClient,entity:string,expenseId?:string,payableId?:string){
@@ -283,10 +290,10 @@ export async function preparePayroll(userId:string,unit:string,input:z.infer<typ
     for(const line of lines){
       await c.query(`INSERT INTO payroll_run_lines(payroll_run_id,business_unit_id,
         employee_id,time_entry_id,rate_id,regular_seconds,overtime_seconds,
-        hourly_cents,overtime_multiplier_bps,regular_cents,overtime_cents)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-       [id,unit,line.employeeId,line.id,line.rateId,line.regularSeconds,line.overtimeSeconds,
-        line.hourlyCents,line.multiplierBps,line.regularCents,line.overtimeCents]);
+        hourly_cents,overtime_multiplier_bps,regular_cents,overtime_cents,segment_start_at,segment_end_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+       [id,unit,line.employeeId,line.timeEntryId,line.rateId,line.regularSeconds,line.overtimeSeconds,
+        line.hourlyCents,line.multiplierBps,line.regularCents,line.overtimeCents,line.clockInAt,line.segmentEndAt]);
     }
     for(const leave of pto){
       await c.query(`INSERT INTO payroll_run_pto_lines(payroll_run_id,business_unit_id,employee_id,
@@ -335,17 +342,17 @@ async function verifySnapshot(c:PoolClient,run:RunRow){
     }))throw new HttpError(409,'PAYROLL_PTO_STALE',
       'PTO dates, approvals, or rates changed. Void this payroll draft and recalculate.');
   const stored=await c.query<{
-    time_entry_id:string;regular_seconds:string;overtime_seconds:string;
+    time_entry_id:string;segment_start_at:Date;segment_end_at:Date;regular_seconds:string;overtime_seconds:string;
     regular_cents:string;overtime_cents:string;rate_id:string;
-  }>(`SELECT time_entry_id,regular_seconds::text,overtime_seconds::text,
+  }>(`SELECT time_entry_id,segment_start_at,segment_end_at,regular_seconds::text,overtime_seconds::text,
       regular_cents::text,overtime_cents::text,rate_id FROM payroll_run_lines
       WHERE payroll_run_id=$1 ORDER BY time_entry_id`,[run.id]);
   if(current.length!==stored.rows.length)throw new HttpError(409,'PAYROLL_STALE',
     'Time entries changed. Void this draft and prepare a new register.');
-  const compare=new Map(stored.rows.map(x=>[x.time_entry_id,x]));
+  const compare=new Map(stored.rows.map(x=>[x.time_entry_id+':'+x.segment_start_at.toISOString(),x]));
   for(const line of current){
     const old=compare.get(line.id);
-    if(!old||old.rate_id!==line.rateId||
+    if(!old||old.rate_id!==line.rateId||old.segment_end_at.getTime()!==line.segmentEndAt.getTime()||
       asNum(old.regular_seconds)!==line.regularSeconds||
       asNum(old.overtime_seconds)!==line.overtimeSeconds||
       asNum(old.regular_cents)!==line.regularCents||

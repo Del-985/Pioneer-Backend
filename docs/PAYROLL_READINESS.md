@@ -139,3 +139,6 @@ unallocated unpaid breaks, fixed 168-hour workweek/DST policy, minimum wage,
 piece rates, bonus allocation and correction workflows remain unresolved.
 The gross estimate status and independent review requirements remain in place.
 Reference: https://www.dol.gov/agencies/whd/fact-sheets/23-flsa-overtime-pay
+
+## Cross-workweek hourly shift segments (December 2026)
+Migration 065 preserves historical payroll lines. Approved shifts without unpaid breaks are divided at the existing local Monday boundary and clipped to the requested pay period. Nonoverlapping segment constraints prevent paying the same interval twice. Ambiguous unpaid break placement and mid-segment rate changes still require reviewed allocation. Statements use segment dates and effective overtime rates. The local calendar convention remains; fixed 168-hour workweeks/DST, piece rates, bonuses, wage floors, corrections and production validation remain open. No historical payment snapshot is rewritten.

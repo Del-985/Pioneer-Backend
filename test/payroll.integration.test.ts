@@ -122,3 +122,18 @@ test('v0.4 payroll posts only approved gross wages and creates exactly one Books
   await assert.rejects(voidPayroll(id.manager,id.unit,draft.id),isStatus(409));
   await assert.rejects(myGrossStatements(id.otherWorker,id.unit),isStatus(403));
 });
+
+test('overnight source is paid once across adjacent workweeks',async()=>{
+ const source=await pool.query<{id:string}>(`INSERT INTO employee_time_entries
+ (business_unit_id,employee_id,clock_in_at,clock_out_at,review_status)
+ VALUES($1,$2,'2026-03-16T02:00:00Z','2026-03-16T08:00:00Z','approved') RETURNING id`,[id.unit,id.employee]);
+ const first=(await preparePayroll(id.manager,id.unit,{periodStart:'2026-03-09',periodEnd:'2026-03-16'})).data;
+ const second=(await preparePayroll(id.manager,id.unit,{periodStart:'2026-03-16',periodEnd:'2026-03-23'})).data;
+ assert.equal(first.grossCents,4000);assert.equal(second.grossCents,8000);
+ const lines=await pool.query(`SELECT regular_seconds::text,segment_start_at,segment_end_at FROM payroll_run_lines
+ WHERE time_entry_id=$1 ORDER BY segment_start_at`,[source.rows[0]!.id]);
+ assert.deepEqual(lines.rows.map(r=>Number(r.regular_seconds)),[7200,14400]);
+ assert.equal(lines.rows[0].segment_end_at.getTime(),lines.rows[1].segment_start_at.getTime());
+ assert.equal((await approvePayroll(id.manager,id.unit,first.id)).data.status,'approved');
+ assert.equal((await approvePayroll(id.manager,id.unit,second.id)).data.status,'approved');
+});
