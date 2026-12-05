@@ -6,6 +6,7 @@ import {
   setPayrollRate,listPayrollRates,preparePayroll,approvePayroll,
   postPayroll,voidPayroll,getPayroll,listPayroll,myGrossStatements,
 } from '../src/modules/employees/payroll.service.js';
+import {setShiftCompensation} from '../src/modules/employees/payroll-compensation.service.js';
 
 const id={entity:randomUUID(),unit:randomUUID(),otherUnit:randomUUID(),
   manager:randomUUID(),worker:randomUUID(),otherWorker:randomUUID(),
@@ -16,6 +17,7 @@ const isStatus=(code:number)=>(e:unknown)=>typeof e==='object'&&e!==null&&
 after(async()=>{
   try{
     await pool.query('DELETE FROM payroll_run_lines WHERE business_unit_id=$1',[id.unit]);
+    await pool.query('DELETE FROM payroll_shift_compensation WHERE business_unit_id=$1',[id.unit]);
     await pool.query('DELETE FROM payroll_runs WHERE business_unit_id=$1',[id.unit]);
     await pool.query('DELETE FROM payroll_hourly_rates WHERE business_unit_id=$1',[id.unit]);
     await pool.query('DELETE FROM employee_time_entries WHERE business_unit_id=ANY($1::uuid[])',
@@ -136,4 +138,18 @@ test('overnight source is paid once across adjacent workweeks',async()=>{
  assert.equal(lines.rows[0].segment_end_at.getTime(),lines.rows[1].segment_start_at.getTime());
  assert.equal((await approvePayroll(id.manager,id.unit,first.id)).data.status,'approved');
  assert.equal((await approvePayroll(id.manager,id.unit,second.id)).data.status,'approved');
+});
+
+test('reviewed piece wages flow through register and freeze compensation',async()=>{
+ const result=await pool.query<{id:string}>(`INSERT INTO employee_time_entries (business_unit_id,employee_id,clock_in_at,clock_out_at,review_status)
+ VALUES($1,$2,'2026-03-23T14:00:00Z','2026-03-23T19:00:00Z','approved') RETURNING id`,[id.unit,id.employee]);
+ const entry=result.rows[0]!.id;
+ const input={timeEntryId:entry,mode:'piece_only' as const,quantity:6,pieceRateCents:1500,bonusCents:1000,evidence:'Six completed verified jobs'};
+ await setShiftCompensation(id.manager,id.unit,input);
+ const draft=(await preparePayroll(id.manager,id.unit,{periodStart:'2026-03-23',periodEnd:'2026-03-30'})).data;
+ assert.equal(draft.grossCents,10000);
+ const rows=(await getPayroll(id.manager,id.unit,draft.id)).data.lines;
+ assert.equal(rows[0]?.compensation.pieceCents,9000);
+ await assert.rejects(setShiftCompensation(id.manager,id.unit,input),isStatus(409));
+ assert.equal((await approvePayroll(id.manager,id.unit,draft.id)).data.status,'approved');
 });

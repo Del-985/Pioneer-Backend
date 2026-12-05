@@ -1,3 +1,4 @@
+import {shiftCompensationSchema,listShiftCompensation,setShiftCompensation} from './payroll-compensation.service.js';
 import {adminPtoRequests,ptoReviewSchema,reviewPtoRequest} from './employee-pto.service.js';
 import {adminLeave} from './employee-leave.service.js';
 import {filingInputSchema,filingContext,prepareFiling,listFilings,filingDetail,reviewFiling,download941} from './payroll-filing.service.js';
@@ -36,6 +37,8 @@ import {
 export const adminPayrollRouter=Router({mergeParams:true});
 adminPayrollRouter.use(requireAuth);
 const unit=(req:any)=>requireRouteParam(req,'businessUnitId');
+adminPayrollRouter.get('/compensation',async(req,res)=>{res.json(await listShiftCompensation(req.auth!.userId,unit(req)));});
+adminPayrollRouter.post('/compensation',async(req,res)=>{res.status(201).json(await setShiftCompensation(req.auth!.userId,unit(req),shiftCompensationSchema.parse(req.body)));});
 adminPayrollRouter.get('/rates',async(req,res)=>{
   res.json(await listPayrollRates(req.auth!.userId,unit(req)));
 });

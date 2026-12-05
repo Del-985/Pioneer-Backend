@@ -69,3 +69,12 @@ test('overnight segments conserve time and reject ambiguous breaks',()=>{
  assert.throws(()=>splitLocalWorkweeks(start,end,900),/break allocation/);
  assert.equal(splitLocalWorkweeks(start,new Date('2026-12-07T05:00:00Z'),900)[0]?.workedSeconds,6300);
 });
+
+test('piece earnings and shift bonuses enter the weekly regular rate',()=>{
+ const base={id:'p',employeeId:'e',personKey:'e',businessUnitId:'u',rateId:'r',clockInAt:new Date('2026-12-07T13:00:00Z'),workedSeconds:45*3600,hourlyCents:1500,multiplierBps:15000,minimumHourlyCents:1100};
+ const row=calculateGrossLines([{...base,compensation:{mode:'piece_only',quantity:60,pieceRateCents:1500,bonusCents:9000}}])[0]!;
+ assert.equal(row.pieceCents,90000);assert.equal(row.bonusCents,9000);assert.equal(row.premiumCents,5500);assert.equal(row.grossCents,104500);
+ const hybrid=calculateGrossLines([{...base,compensation:{mode:'hourly_plus_piece',quantity:10,pieceRateCents:1000,bonusCents:3500}}])[0]!;
+ assert.equal(hybrid.straightCents,81000);assert.equal(hybrid.premiumCents,4500);
+ assert.throws(()=>calculateGrossLines([{...base,compensation:{mode:'piece_only',quantity:10,pieceRateCents:1500,bonusCents:0}}]),/Minimum wage shortfall/);
+});

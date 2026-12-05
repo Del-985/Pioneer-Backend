@@ -106,12 +106,12 @@ export async function recordPayment(user:string,unit:string,run:string,raw:z.inp
   for(const [k,cap] of Object.entries({prior_social_security_wages_cents:SS_WAGE_BASE_CENTS,prior_medicare_wages_cents:Number.MAX_SAFE_INTEGER,prior_futa_wages_cents:700000,prior_ohio_ui_wages_cents:900000}))
    if(num(row[k])<Math.min(recordedPrior,cap))throw conflict('Approved prior wages omit already recorded payments. Reconcile year-to-date wages before payment recording.');
   const work=await c.query(`SELECT l.regular_seconds,l.overtime_seconds,l.hourly_cents,
-   l.overtime_multiplier_bps,l.regular_cents,l.overtime_cents,l.segment_start_at AS clock_in_at,l.segment_end_at AS clock_out_at
+   l.overtime_multiplier_bps,l.regular_cents,l.overtime_cents,l.segment_start_at AS clock_in_at,l.segment_end_at AS clock_out_at,l.compensation_snapshot
    FROM payroll_run_lines l JOIN employee_time_entries t ON t.id=l.time_entry_id
    WHERE l.payroll_run_id=$1 AND l.employee_id=$2 ORDER BY l.segment_start_at,l.id`,[run,input.employeeId]);
   const earnings=work.rows.map(w=>({weekStarting:localWeekKey(new Date(w.clock_in_at)),
    regularSeconds:num(w.regular_seconds),overtimeSeconds:num(w.overtime_seconds),
-   hourlyCents:num(w.hourly_cents),overtimeMultiplierBps:num(w.overtime_multiplier_bps),
+   hourlyCents:num(w.hourly_cents),overtimeMultiplierBps:num(w.overtime_multiplier_bps),compensation:w.compensation_snapshot??null,
    regularCents:num(w.regular_cents),overtimeCents:num(w.overtime_cents)}));
   const ptoRows=await c.query<{leave_date:string;paid_seconds:number;pto_cents:string;hourly_cents:string;request_day_id:string;leave_type:string}>(`
      SELECT leave_date::text,paid_seconds,pto_cents::text,hourly_cents::text,request_day_id,leave_type

@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {HttpError} from '../../lib/http-error.js';
 import {assertBusinessUnitPermission} from '../access/authorization.service.js';
 import {employeeSelf} from './employee-scheduling.service.js';
-import {calculateGrossLines,localWeekKey,splitLocalWorkweeks,type PayInput} from './payroll-math.js';
+import {calculateGrossLines,localWeekKey,splitLocalWorkweeks,type PayInput,type ShiftCompensation} from './payroll-math.js';
 import {payrollPtoInputs} from './payroll-pto.service.js';
 import {separationInputs} from './payroll-separation.service.js';
 
@@ -47,7 +47,7 @@ type RunRow={id:string;legal_entity_id:string;business_unit_id:string;
 type LineRow={id:string;employee_id:string;employee_name:string;time_entry_id:string;
   hourly_cents:string;overtime_multiplier_bps:number;regular_seconds:string;
   overtime_seconds:string;regular_cents:string;overtime_cents:string;gross_cents:string;
-  clock_in_at:Date;clock_out_at:Date};
+  clock_in_at:Date;clock_out_at:Date;compensation_snapshot:any};
 type AccountRow={id:string;name:string;code:string;account_type:string;status:string};
 const payrollAccountCodes=['6200','2150'];
 const asNum=(val:string|number)=>Number(val);
@@ -93,7 +93,7 @@ function mapLine(l:LineRow){
     overtimeMultiplierBps:l.overtime_multiplier_bps,
     regularSeconds:asNum(l.regular_seconds),overtimeSeconds:asNum(l.overtime_seconds),
     regularCents:asNum(l.regular_cents),overtimeCents:asNum(l.overtime_cents),
-    grossCents:asNum(l.gross_cents),clockInAt:l.clock_in_at,clockOutAt:l.clock_out_at};
+    grossCents:asNum(l.gross_cents),clockInAt:l.clock_in_at,clockOutAt:l.clock_out_at,compensation:l.compensation_snapshot};
 }
 async function getLines(c:PoolClient,runId:string){
   const r=await c.query<LineRow>(`
@@ -101,7 +101,7 @@ async function getLines(c:PoolClient,runId:string){
       l.hourly_cents::text,l.overtime_multiplier_bps,
       l.regular_seconds::text,l.overtime_seconds::text,
       l.regular_cents::text,l.overtime_cents::text,l.gross_cents::text,
-      l.segment_start_at AS clock_in_at,l.segment_end_at AS clock_out_at
+      l.segment_start_at AS clock_in_at,l.segment_end_at AS clock_out_at,l.compensation_snapshot
     FROM payroll_run_lines l
     JOIN employees e ON e.id=l.employee_id JOIN employee_time_entries t ON t.id=l.time_entry_id
     WHERE l.payroll_run_id=$1 ORDER BY e.display_name,l.segment_start_at,l.id`,[runId]);
@@ -210,7 +210,9 @@ async function payrollInputs(c:PoolClient,unit:string,entity:string,start:string
     WHERE employee_id=ANY($1::uuid[]) AND effective_on<$2
     ORDER BY employee_id,effective_on DESC FOR SHARE`,[ids,end]);
   const keyOf=(t:TimeRow)=>t.user_id?'user:'+t.user_id:'employee:'+t.employee_id;
-  const payInputs:(PayInput&{timeEntryId:string;segmentEndAt:Date})[]=[];
+  const compensationRows=await c.query(`SELECT * FROM payroll_shift_compensation WHERE time_entry_id=ANY($1::uuid[])`,[involved.map(e=>e.id)]);
+  const compensationByEntry=new Map(compensationRows.rows.map(e=>[e.time_entry_id,e]));
+  const payInputs:(PayInput&{timeEntryId:string;segmentEndAt:Date;compensationEvidence?:string})[]=[];
   const dateFormatter=new Intl.DateTimeFormat('en-CA',{
     year:'numeric',month:'2-digit',day:'2-digit',timeZone:'America/Detroit',
   });
@@ -221,6 +223,14 @@ async function payrollInputs(c:PoolClient,unit:string,entity:string,start:string
       'Approved shift or cross-week unpaid break needs reviewed time allocation.');}
     if(segments.reduce((n,x)=>n+x.workedSeconds,0)!==asNum(t.worked_seconds))
       throw new HttpError(409,'PAYROLL_INVALID_HOURS','Segmented hours do not reconcile to approved time.');
+    const comp=compensationByEntry.get(t.id);
+    let compensation:ShiftCompensation|undefined;
+    if(comp){
+      if(segments.length!==1||comp.source_start_at.getTime()!==t.clock_in_at.getTime()||
+         comp.source_end_at.getTime()!==t.clock_out_at!.getTime()||Number(comp.source_unpaid_seconds)!==Number(t.unpaid_break_seconds))
+        throw new HttpError(409,'COMPENSATION_STALE','Shift changed after compensation review; reverify quantities and bonus.');
+      compensation={mode:comp.mode,quantity:Number(comp.quantity),pieceRateCents:Number(comp.piece_rate_cents),bonusCents:Number(comp.bonus_cents)};
+    }
     for(const segment of segments){
       const week=localWeekKey(segment.start);
       if(week<start||week>=end)continue;
@@ -231,13 +241,23 @@ async function payrollInputs(c:PoolClient,unit:string,entity:string,start:string
       if(!rate)throw new HttpError(409,'PAYROLL_RATE_MISSING','Missing verified hourly rate for shift segment.');
       if(rates.some(r=>r.effective_on>day&&r.effective_on<=lastDay))
         throw new HttpError(409,'PAYROLL_RATE_SPLIT_REQUIRED','Rate changes inside a segment require review.');
+      // Conservative Ohio non-tipped floor; no inferred small-employer exemption.
+      const year=Number(lastDay.slice(0,4));
+      if(year!==2026&&year!==2027)throw new HttpError(409,'WAGE_RULE_YEAR_UNSUPPORTED','Verify the applicable wage floor for this work year.');
+      const minimumHourlyCents=year===2027?1140:1100;
+      if(compensation?.mode==='piece_only'&&rate.overtime_multiplier_bps>15000)
+        throw new HttpError(409,'COMPENSATION_PREMIUM_REVIEW','Piece-only work with contractual premium above 1.5x requires review.');
       payInputs.push({id:t.id+':'+segment.start.toISOString(),timeEntryId:t.id,
         employeeId:t.employee_id,businessUnitId:t.business_unit_id,clockInAt:segment.start,
         segmentEndAt:segment.end,workedSeconds:segment.workedSeconds,personKey:keyOf(t),
-        rateId:rate.id,hourlyCents:asNum(rate.hourly_cents),multiplierBps:rate.overtime_multiplier_bps});
+        rateId:rate.id,hourlyCents:asNum(rate.hourly_cents),multiplierBps:rate.overtime_multiplier_bps,minimumHourlyCents,...(compensation?{compensation,compensationEvidence:String(comp.evidence)}:{})});
     }
   }
-  return calculateGrossLines(payInputs).filter(x=>x.businessUnitId===unit);
+  try{return calculateGrossLines(payInputs).filter(x=>x.businessUnitId===unit);}
+  catch(err){throw new HttpError(409,'PAYROLL_COMPENSATION_REVIEW',err instanceof Error?err.message:'Compensation requires review');}
+}
+function compensationSnapshot(line:{compensation?:ShiftCompensation;compensationEvidence?:string;pieceCents:number;bonusCents:number;straightCents:number;premiumCents:number}){
+  return line.compensation?{...line.compensation,evidence:line.compensationEvidence,pieceCents:line.pieceCents,bonusCents:line.bonusCents,straightCents:line.straightCents,premiumCents:line.premiumCents}:null;
 }
 async function accountPair(c:PoolClient,entity:string,expenseId?:string,payableId?:string){
   const found=await c.query<AccountRow>(`
@@ -290,10 +310,10 @@ export async function preparePayroll(userId:string,unit:string,input:z.infer<typ
     for(const line of lines){
       await c.query(`INSERT INTO payroll_run_lines(payroll_run_id,business_unit_id,
         employee_id,time_entry_id,rate_id,regular_seconds,overtime_seconds,
-        hourly_cents,overtime_multiplier_bps,regular_cents,overtime_cents,segment_start_at,segment_end_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+        hourly_cents,overtime_multiplier_bps,regular_cents,overtime_cents,segment_start_at,segment_end_at,compensation_snapshot)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)`,
        [id,unit,line.employeeId,line.timeEntryId,line.rateId,line.regularSeconds,line.overtimeSeconds,
-        line.hourlyCents,line.multiplierBps,line.regularCents,line.overtimeCents,line.clockInAt,line.segmentEndAt]);
+        line.hourlyCents,line.multiplierBps,line.regularCents,line.overtimeCents,line.clockInAt,line.segmentEndAt,compensationSnapshot(line)?JSON.stringify(compensationSnapshot(line)):null]);
     }
     for(const leave of pto){
       await c.query(`INSERT INTO payroll_run_pto_lines(payroll_run_id,business_unit_id,employee_id,
@@ -343,16 +363,17 @@ async function verifySnapshot(c:PoolClient,run:RunRow){
       'PTO dates, approvals, or rates changed. Void this payroll draft and recalculate.');
   const stored=await c.query<{
     time_entry_id:string;segment_start_at:Date;segment_end_at:Date;regular_seconds:string;overtime_seconds:string;
-    regular_cents:string;overtime_cents:string;rate_id:string;
+    regular_cents:string;overtime_cents:string;rate_id:string;compensation_snapshot:any;
   }>(`SELECT time_entry_id,segment_start_at,segment_end_at,regular_seconds::text,overtime_seconds::text,
-      regular_cents::text,overtime_cents::text,rate_id FROM payroll_run_lines
+      regular_cents::text,overtime_cents::text,rate_id,compensation_snapshot FROM payroll_run_lines
       WHERE payroll_run_id=$1 ORDER BY time_entry_id`,[run.id]);
   if(current.length!==stored.rows.length)throw new HttpError(409,'PAYROLL_STALE',
     'Time entries changed. Void this draft and prepare a new register.');
   const compare=new Map(stored.rows.map(x=>[x.time_entry_id+':'+x.segment_start_at.toISOString(),x]));
   for(const line of current){
     const old=compare.get(line.id);
-    if(!old||old.rate_id!==line.rateId||old.segment_end_at.getTime()!==line.segmentEndAt.getTime()||
+    const snapshot=compensationSnapshot(line),previous=old?.compensation_snapshot??null;
+    if(!old||Boolean(snapshot)!==Boolean(previous)||(snapshot&&Object.entries(snapshot).some(([key,value])=>previous?.[key]!==value))||old.rate_id!==line.rateId||old.segment_end_at.getTime()!==line.segmentEndAt.getTime()||
       asNum(old.regular_seconds)!==line.regularSeconds||
       asNum(old.overtime_seconds)!==line.overtimeSeconds||
       asNum(old.regular_cents)!==line.regularCents||

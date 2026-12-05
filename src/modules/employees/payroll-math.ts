@@ -1,6 +1,7 @@
 // Monetary arithmetic uses integer cents and seconds, without floating-point dollar math.
-// Ordinary hourly wages only. Cross-workweek segments must be independently allocable.
+// Ordinary hourly and reviewed shift-level compensation. Cross-workweek segments must be independently allocable.
 // Other regular-rate compensation still requires independent review.
+export type ShiftCompensation={mode:'hourly'|'piece_only'|'hourly_plus_piece';quantity:number;pieceRateCents:number;bonusCents:number};
 export type PayInput = {
   id:string;
   employeeId:string;
@@ -12,9 +13,12 @@ export type PayInput = {
   // Same-person hours across the legal entity for workweek accumulation.
   personKey:string;
   businessUnitId:string;
+  compensation?:ShiftCompensation;
+  minimumHourlyCents?:number;
 };
 export type PayCalculated=PayInput&{
   regularSeconds:number;overtimeSeconds:number;regularCents:number;overtimeCents:number;grossCents:number;
+  pieceCents:number;bonusCents:number;straightCents:number;premiumCents:number;
 };
 export const WEEK_THRESHOLD_SECONDS=40*3600;
 export const OVERTIME_WEEK_TIMEZONE='America/Detroit';
@@ -72,10 +76,23 @@ export function splitLocalWorkweeks(start:Date,end:Date,unpaidSeconds:number){
   }
   return result;
 }
+export function shiftCompensationAmounts(entry:PayInput){
+  const c=entry.compensation;
+  if(c&&(!['hourly','piece_only','hourly_plus_piece'].includes(c.mode)||
+    ![c.quantity,c.pieceRateCents,c.bonusCents].every(n=>Number.isSafeInteger(n)&&n>=0)||
+    (c.mode==='hourly'&&(c.quantity!==0||c.pieceRateCents!==0))||
+    (c.mode!=='hourly'&&c.pieceRateCents<=0)))throw new Error('Invalid shift compensation');
+  const pieceCents=c?c.quantity*c.pieceRateCents:0,bonusCents=c?.bonusCents??0;
+  const hourly=c?.mode!=='piece_only';
+  const straightCents=(hourly?payrollLineCents(entry.workedSeconds,entry.hourlyCents):0)+pieceCents+bonusCents;
+  if(!Number.isSafeInteger(pieceCents)||!Number.isSafeInteger(straightCents))throw new Error('Unsafe shift compensation');
+  return {pieceCents,bonusCents,straightCents,hourly,
+    rateSeconds:(hourly?BigInt(entry.workedSeconds)*BigInt(entry.hourlyCents):0n)+3600n*BigInt(pieceCents+bonusCents)};
+}
 export function calculateGrossLines<T extends PayInput>(allEntries:T[]):(T&PayCalculated)[]{
   const ordered=[...allEntries].sort((a,b)=>a.clockInAt.getTime()-b.clockInAt.getTime()||
     a.id.localeCompare(b.id));
-  type Week={seconds:number;straightRateSeconds:bigint;used:number;premiumPaid:number;overtimeUsed:number};
+  type Week={seconds:number;straightRateSeconds:bigint;straightCents:number;floor:number;used:number;premiumPaid:number;overtimeUsed:number};
   const weeks=new Map<string,Week>();
   const keyOf=(entry:PayInput)=>entry.personKey+'|'+localWeekKey(entry.clockInAt);
   for(const entry of ordered){
@@ -84,18 +101,28 @@ export function calculateGrossLines<T extends PayInput>(allEntries:T[]):(T&PayCa
        !Number.isSafeInteger(entry.multiplierBps)||entry.multiplierBps<10000)
       throw new Error('Invalid approved hourly pay data');
     const key=keyOf(entry);
-    const w=weeks.get(key)??{seconds:0,straightRateSeconds:0n,used:0,premiumPaid:0,overtimeUsed:0};
+    const w=weeks.get(key)??{seconds:0,straightRateSeconds:0n,straightCents:0,floor:0,used:0,premiumPaid:0,overtimeUsed:0};
     w.seconds+=entry.workedSeconds;
     if(!Number.isSafeInteger(w.seconds))throw new Error('Unsafe weekly hours');
-    w.straightRateSeconds+=BigInt(entry.workedSeconds)*BigInt(entry.hourlyCents);
+    const amounts=shiftCompensationAmounts(entry),floor=entry.minimumHourlyCents??0;
+    if(!Number.isSafeInteger(floor)||floor<0)throw new Error('Invalid wage floor');
+    w.floor=Math.max(w.floor,floor);w.straightRateSeconds+=amounts.rateSeconds;w.straightCents+=amounts.straightCents;
+    if(!Number.isSafeInteger(w.straightCents))throw new Error('Unsafe weekly wages');
     weeks.set(key,w);
+  }
+  for(const w of weeks.values()){
+    const required=(BigInt(w.floor)*BigInt(w.seconds)+3599n)/3600n;
+    if(BigInt(w.straightCents)<required||w.straightRateSeconds< BigInt(w.floor)*BigInt(w.seconds))
+      throw new Error('Minimum wage shortfall; record reviewed make-up wages');
   }
   return ordered.map(entry=>{
     const w=weeks.get(keyOf(entry))!;
     const regularSeconds=Math.max(0,Math.min(entry.workedSeconds,WEEK_THRESHOLD_SECONDS-w.used));
     const overtimeSeconds=entry.workedSeconds-regularSeconds;
     w.used+=entry.workedSeconds;
-    const regularCents=payrollLineCents(regularSeconds,entry.hourlyCents);
+    const amounts=shiftCompensationAmounts(entry),extras=amounts.pieceCents+amounts.bonusCents;
+    const extraRegular=roundRatio(BigInt(extras)*BigInt(regularSeconds),BigInt(entry.workedSeconds));
+    const regularCents=(amounts.hourly?payrollLineCents(regularSeconds,entry.hourlyCents):0)+extraRegular;
     // All straight-time hours are paid at the actual task rate. The additional
     // statutory half-time premium uses the weighted weekly regular rate.
     // Allocate rounded cumulative premiums so splitting shifts cannot erode it.
@@ -105,11 +132,12 @@ export function calculateGrossLines<T extends PayInput>(allEntries:T[]):(T&PayCa
     w.premiumPaid=cumulative;
     // Preserve higher explicitly configured multipliers; never use a configured
     // lower multiplier to reduce the ordinary nonexempt statutory floor.
-    const contractualPremium=entry.multiplierBps>15000
+    const contractualPremium=amounts.hourly&&entry.multiplierBps>15000
       ?roundRatio(BigInt(overtimeSeconds)*BigInt(entry.hourlyCents)*BigInt(entry.multiplierBps-10000),3600n*10000n):0;
-    const overtimeCents=payrollLineCents(overtimeSeconds,entry.hourlyCents)+Math.max(statutoryPremium,contractualPremium);
+    const premiumCents=Math.max(statutoryPremium,contractualPremium);
+    const overtimeCents=(amounts.hourly?payrollLineCents(overtimeSeconds,entry.hourlyCents):0)+extras-extraRegular+premiumCents;
     const grossCents=regularCents+overtimeCents;
     if(!Number.isSafeInteger(grossCents))throw new Error('Unsafe gross pay');
-    return{...entry,regularSeconds,overtimeSeconds,regularCents,overtimeCents,grossCents};
+    return{...entry,regularSeconds,overtimeSeconds,regularCents,overtimeCents,grossCents,pieceCents:amounts.pieceCents,bonusCents:amounts.bonusCents,straightCents:grossCents-premiumCents,premiumCents};
   });
 }

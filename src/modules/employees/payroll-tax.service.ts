@@ -404,6 +404,7 @@ async function calcSource(c:PoolClient,unit:string,run:string,
     AND legal_entity_id=$3 AND employee_id=ANY($4::uuid[]) AND pay_date=$5
    ORDER BY created_at DESC,id DESC`,
   [run,unit,native.legal_entity_id,ids,payDate]);
+ const shiftBonuses=await c.query<{employee_id:string;amount:string}>(`SELECT employee_id,coalesce(sum((compensation_snapshot->>'bonusCents')::bigint),0)::text amount FROM payroll_run_lines WHERE payroll_run_id=$1 GROUP BY employee_id`,[run]);
  const lines:CalculatedLine[]=q.rows.map(x=>{
   const elect=elections.rows.find(e=>e.employee_id===x.employee_id);
   if(!elect)throw new HttpError(409,'TAX_ELECTION_MISSING',
@@ -443,7 +444,7 @@ async function calcSource(c:PoolClient,unit:string,run:string,
   const ohioSupplementalWagesCents=adjustments
     .filter(a=>a.category==='bonus'||a.category==='retro_pay')
     .reduce((n,a)=>n+a.amountCents,0)
-    +Number(payoutRows.rows.find(p=>p.employee_id===x.employee_id)?.amount??0);
+    +Number(payoutRows.rows.find(p=>p.employee_id===x.employee_id)?.amount??0)+Number(shiftBonuses.rows.find(p=>p.employee_id===x.employee_id)?.amount??0);
   if(!Number.isSafeInteger(ohioSupplementalWagesCents)||
     ohioSupplementalWagesCents<0||
     ohioSupplementalWagesCents>fNumber(x.gross_cents))
