@@ -124,3 +124,18 @@ Tests cover authorization, isolation, date/amount mismatches, idempotent retries
 duplicates/provider protection, frozen statements, HTML escaping, reversals/reporting,
 immutable evidence and absence of automatic Books postings.
 IRS recordkeeping: https://www.irs.gov/businesses/small-businesses-self-employed/employment-tax-recordkeeping
+
+## Ordinary hourly gross-pay hardening (December 2026)
+
+Hourly overtime now uses the weighted average of actual straight-time rates for
+each person across linked business units, rather than a placeholder rate for
+external-unit hours. The ordinary nonexempt half-time premium is a floor;
+higher explicitly configured multipliers are preserved. Missing linked-unit
+rates block calculation. The service queries overlapping entries and blocks
+shifts crossing a local Monday boundary (including carry-in shifts), rather
+than assigning the entire shift to its start week. This is a safety stop, not
+a shift segmentation feature. The existing one-entry/one-register schema,
+unallocated unpaid breaks, fixed 168-hour workweek/DST policy, minimum wage,
+piece rates, bonus allocation and correction workflows remain unresolved.
+The gross estimate status and independent review requirements remain in place.
+Reference: https://www.dol.gov/agencies/whd/fact-sheets/23-flsa-overtime-pay

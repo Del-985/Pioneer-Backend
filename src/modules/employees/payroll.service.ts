@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {HttpError} from '../../lib/http-error.js';
 import {assertBusinessUnitPermission} from '../access/authorization.service.js';
 import {employeeSelf} from './employee-scheduling.service.js';
-import {calculateGrossLines,localWeekKey,type PayInput} from './payroll-math.js';
+import {calculateGrossLines,localWeekKey,crossesLocalWorkweek,type PayInput} from './payroll-math.js';
 import {payrollPtoInputs} from './payroll-pto.service.js';
 import {separationInputs} from './payroll-separation.service.js';
 
@@ -189,7 +189,7 @@ async function payrollInputs(c:PoolClient,unit:string,entity:string,start:string
     FROM employee_time_entries t
     JOIN employees e ON e.id=t.employee_id
     JOIN business_units b ON b.id=t.business_unit_id AND b.legal_entity_id=$2
-    WHERE t.clock_in_at>=($3::date::timestamp AT TIME ZONE 'America/Detroit')
+    WHERE (t.clock_out_at IS NULL OR t.clock_out_at>($3::date::timestamp AT TIME ZONE 'America/Detroit'))
       AND t.clock_in_at<($4::date::timestamp AT TIME ZONE 'America/Detroit')
       AND (t.business_unit_id=$1 OR e.user_id IN (
         SELECT DISTINCT staff.user_id FROM employees staff
@@ -199,31 +199,36 @@ async function payrollInputs(c:PoolClient,unit:string,entity:string,start:string
   if(involved.some(t=>t.review_status!=='approved'||!t.clock_out_at))
     throw new HttpError(409,'PAYROLL_TIME_UNAPPROVED',
       'Every time entry for these employees in this pay period must be closed and approved.');
+  // Current schema assigns an entire time entry to one payroll register.
+  // Never silently assign a cross-week shift to its clock-in week.
+  if(involved.some(t=>crossesLocalWorkweek(t.clock_in_at,t.clock_out_at!)))
+    throw new HttpError(409,'PAYROLL_WORKWEEK_SPLIT_REQUIRED',
+      'A shift crosses a workweek boundary. Reviewed time segmentation is required before payroll.');
   const target=involved.filter(t=>t.business_unit_id===unit);
   if(!target.length&&!allowEmpty)throw new HttpError(409,'PAYROLL_NO_HOURS',
     'No approved, completed hours belong to this business in the period.');
-  const ids=[...new Set(target.map(x=>x.employee_id))];
+  const ids=[...new Set(involved.map(x=>x.employee_id))];
   const rateRows=await c.query<RateRow>(`
     SELECT id,employee_id,business_unit_id,effective_on::text,
       hourly_cents::text,overtime_multiplier_bps,notes FROM payroll_hourly_rates
-    WHERE business_unit_id=$1 AND employee_id=ANY($2::uuid[]) AND effective_on<$3
-    ORDER BY employee_id,effective_on DESC`,[unit,ids,end]);
+    WHERE employee_id=ANY($1::uuid[]) AND effective_on<$2
+    ORDER BY employee_id,effective_on DESC FOR SHARE`,[ids,end]);
   const keyOf=(t:TimeRow)=>t.user_id?'user:'+t.user_id:'employee:'+t.employee_id;
   const payInputs:PayInput[]=involved.map(t=>{
     const day=new Intl.DateTimeFormat('en-CA',{
       year:'numeric',month:'2-digit',day:'2-digit',timeZone:'America/Detroit',
     }).format(t.clock_in_at);
-    const rate=rateRows.rows.find(r=>r.employee_id===t.employee_id&&r.effective_on<=day);
-    if(t.business_unit_id===unit&&!rate)
+    const rate=rateRows.rows.find(r=>r.employee_id===t.employee_id&&r.business_unit_id===t.business_unit_id&&r.effective_on<=day);
+    if(!rate)
       throw new HttpError(409,'PAYROLL_RATE_MISSING',
-        'An employee has approved hours but no hourly rate effective on their shift date.');
+        'An employee has approved hours but no verified hourly rate effective on their shift date, including linked business units.');
     const workedSeconds=asNum(t.worked_seconds);
     if(!Number.isSafeInteger(workedSeconds)||workedSeconds<=0)
       throw new HttpError(409,'PAYROLL_INVALID_HOURS','Approved time entries must have positive worked seconds.');
     return{id:t.id,employeeId:t.employee_id,businessUnitId:t.business_unit_id,
       clockInAt:t.clock_in_at,workedSeconds,personKey:keyOf(t),
-      rateId:rate?.id??'external',hourlyCents:rate?asNum(rate.hourly_cents):1,
-      multiplierBps:rate?.overtime_multiplier_bps??15000};
+      rateId:rate.id,hourlyCents:asNum(rate.hourly_cents),
+      multiplierBps:rate.overtime_multiplier_bps};
   });
   return calculateGrossLines(payInputs).filter(x=>x.businessUnitId===unit);
 }

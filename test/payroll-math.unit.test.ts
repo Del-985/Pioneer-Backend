@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {calculateGrossLines,payrollLineCents,localWeekKey} from '../src/modules/employees/payroll-math.js';
+import {calculateGrossLines,payrollLineCents,localWeekKey,crossesLocalWorkweek} from '../src/modules/employees/payroll-math.js';
 
 test('integer-cent gross payroll rounds and splits overtime after 40 clock-in-week hours',()=>{
   const person='person-A';
@@ -34,4 +34,29 @@ test('payroll carries different shifts in a new workweek to a fresh threshold',(
   assert.equal(rows[1]?.overtimeSeconds,0);
   assert.equal(localWeekKey(new Date('2026-03-08T06:59:00Z')),'2026-03-02');
   assert.equal(localWeekKey(new Date('2026-03-09T06:00:00Z')),'2026-03-09');
+});
+
+test('mixed-rate overtime uses weighted regular rate across business units',()=>{
+  const mk=(id:string,day:number,hours:number,rate:number,unit:string,multiplierBps=15000)=>({
+    id,employeeId:id,businessUnitId:unit,personKey:'same-person',
+    clockInAt:new Date(Date.UTC(2026,11,7+day,14)),workedSeconds:hours*3600,
+    hourlyCents:rate,rateId:id,multiplierBps,
+  });
+  const rows=calculateGrossLines([mk('high',0,30,2000,'u1'),mk('low',1,20,1000,'u2')]);
+  assert.equal(rows[0]?.grossCents,60000);
+  assert.equal(rows[1]?.regularCents,10000);
+  assert.equal(rows[1]?.overtimeSeconds,36000);
+  assert.equal(rows[1]?.overtimeCents,18000); // $100 straight + $80 premium
+  assert.equal(rows.reduce((sum,r)=>sum+r.grossCents,0),88000);
+  const lowMultiplier=calculateGrossLines([mk('high',0,30,2000,'u1'),mk('low',1,20,1000,'u2',10000)]);
+  assert.equal(lowMultiplier[1]?.overtimeCents,18000);
+  const higher=calculateGrossLines([mk('high',0,30,2000,'u1'),mk('low',1,20,1000,'u2',20000)]);
+  assert.equal(higher[1]?.overtimeCents,20000);
+});
+test('cross-week detection includes carry-in shifts and excludes exact clock-out boundary',()=>{
+  const start=new Date('2026-12-07T04:00:00Z');
+  assert.equal(crossesLocalWorkweek(start,new Date('2026-12-07T05:00:00Z')),false);
+  assert.equal(crossesLocalWorkweek(start,new Date('2026-12-07T05:00:01Z')),true);
+  assert.equal(crossesLocalWorkweek(new Date('2026-12-07T05:00:00Z'),new Date('2026-12-07T10:00:00Z')),false);
+  assert.throws(()=>crossesLocalWorkweek(start,start));
 });

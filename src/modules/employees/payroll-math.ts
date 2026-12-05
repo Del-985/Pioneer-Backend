@@ -1,5 +1,6 @@
 // Monetary arithmetic uses integer cents and seconds, without floating-point dollar math.
-// Overtime is an ESTIMATE by the clock-in week, not a certified payroll calculation.
+// Ordinary hourly wages only. Service rejects shifts crossing a workweek boundary.
+// Other regular-rate compensation still requires independent review.
 export type PayInput = {
   id:string;
   employeeId:string;
@@ -28,7 +29,9 @@ export function localWeekKey(date:Date){
 }
 export function roundRatio(amount:bigint,denominator:bigint){
   if(amount<0n||denominator<=0n)throw new Error('Invalid money input');
-  return Number((amount+denominator/2n)/denominator);
+  const rounded=(amount+denominator/2n)/denominator;
+  if(rounded>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('Unsafe payroll amount');
+  return Number(rounded);
 }
 export function payrollLineCents(seconds:number,rateCents:number,multiplierBps=10000){
   if(!Number.isSafeInteger(seconds)||seconds<0||!Number.isSafeInteger(rateCents)||rateCents<0||
@@ -36,21 +39,50 @@ export function payrollLineCents(seconds:number,rateCents:number,multiplierBps=1
     throw new Error('Invalid pay data');
   return roundRatio(BigInt(seconds)*BigInt(rateCents)*BigInt(multiplierBps),3600n*10000n);
 }
+// The end is exclusive. A clock-out exactly at the boundary belongs to the prior week.
+export function crossesLocalWorkweek(start:Date,end:Date){
+  if(!Number.isFinite(start.getTime())||!Number.isFinite(end.getTime())||end<=start)
+    throw new Error('Invalid shift interval');
+  return localWeekKey(start)!==localWeekKey(new Date(end.getTime()-1));
+}
 export function calculateGrossLines(allEntries:PayInput[]):PayCalculated[]{
   const ordered=[...allEntries].sort((a,b)=>a.clockInAt.getTime()-b.clockInAt.getTime()||
     a.id.localeCompare(b.id));
-  const used=new Map<string,number>();
+  type Week={seconds:number;straightRateSeconds:bigint;used:number;premiumPaid:number;overtimeUsed:number};
+  const weeks=new Map<string,Week>();
+  const keyOf=(entry:PayInput)=>entry.personKey+'|'+localWeekKey(entry.clockInAt);
+  for(const entry of ordered){
+    if(!Number.isSafeInteger(entry.workedSeconds)||entry.workedSeconds<=0||
+       !Number.isSafeInteger(entry.hourlyCents)||entry.hourlyCents<=0||
+       !Number.isSafeInteger(entry.multiplierBps)||entry.multiplierBps<10000)
+      throw new Error('Invalid approved hourly pay data');
+    const key=keyOf(entry);
+    const w=weeks.get(key)??{seconds:0,straightRateSeconds:0n,used:0,premiumPaid:0,overtimeUsed:0};
+    w.seconds+=entry.workedSeconds;
+    if(!Number.isSafeInteger(w.seconds))throw new Error('Unsafe weekly hours');
+    w.straightRateSeconds+=BigInt(entry.workedSeconds)*BigInt(entry.hourlyCents);
+    weeks.set(key,w);
+  }
   return ordered.map(entry=>{
-    if(!Number.isSafeInteger(entry.workedSeconds)||entry.workedSeconds<=0)
-      throw new Error('Approved entry must have positive hours');
-    const key=entry.personKey+'|'+localWeekKey(entry.clockInAt);
-    const prior=used.get(key)||0;
-    const regularSeconds=Math.max(0,Math.min(entry.workedSeconds,WEEK_THRESHOLD_SECONDS-prior));
+    const w=weeks.get(keyOf(entry))!;
+    const regularSeconds=Math.max(0,Math.min(entry.workedSeconds,WEEK_THRESHOLD_SECONDS-w.used));
     const overtimeSeconds=entry.workedSeconds-regularSeconds;
-    used.set(key,prior+entry.workedSeconds);
+    w.used+=entry.workedSeconds;
     const regularCents=payrollLineCents(regularSeconds,entry.hourlyCents);
-    const overtimeCents=payrollLineCents(overtimeSeconds,entry.hourlyCents,entry.multiplierBps);
-    return{...entry,regularSeconds,overtimeSeconds,regularCents,overtimeCents,
-      grossCents:regularCents+overtimeCents};
+    // All straight-time hours are paid at the actual task rate. The additional
+    // statutory half-time premium uses the weighted weekly regular rate.
+    // Allocate rounded cumulative premiums so splitting shifts cannot erode it.
+    w.overtimeUsed+=overtimeSeconds;
+    const cumulative=roundRatio(BigInt(w.overtimeUsed)*w.straightRateSeconds,7200n*BigInt(w.seconds));
+    const statutoryPremium=cumulative-w.premiumPaid;
+    w.premiumPaid=cumulative;
+    // Preserve higher explicitly configured multipliers; never use a configured
+    // lower multiplier to reduce the ordinary nonexempt statutory floor.
+    const contractualPremium=entry.multiplierBps>15000
+      ?roundRatio(BigInt(overtimeSeconds)*BigInt(entry.hourlyCents)*BigInt(entry.multiplierBps-10000),3600n*10000n):0;
+    const overtimeCents=payrollLineCents(overtimeSeconds,entry.hourlyCents)+Math.max(statutoryPremium,contractualPremium);
+    const grossCents=regularCents+overtimeCents;
+    if(!Number.isSafeInteger(grossCents))throw new Error('Unsafe gross pay');
+    return{...entry,regularSeconds,overtimeSeconds,regularCents,overtimeCents,grossCents};
   });
 }
