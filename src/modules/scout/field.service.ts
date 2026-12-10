@@ -5,6 +5,7 @@ import {HttpError} from '../../lib/http-error.js';
 import {applyMutation,applyAppointmentSet,type Snapshot,services,statuses} from './field-domain.js';
 import {dispositions} from './domain.js';
 import type {PoolClient} from 'pg';
+import {assignedTerritories} from './territory.service.js';
 const id=z.string().uuid(), revision=z.number().int().min(0).max(2147483646);
 const coordinate=z.object({latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180)}).strict();
 const visit=z.object({id,address:z.string().trim().min(5).max(300),coordinate,disposition:z.enum(dispositions),note:z.string().max(1000)}).strict();
@@ -26,7 +27,7 @@ async function authorized(c:PoolClient,userId:string,unitId:string){
  return r.rows[0]!.id;
 }
 async function transaction<T>(fn:(c:PoolClient)=>Promise<T>):Promise<T>{const c=await pool.connect();try{await c.query('BEGIN');const result=await fn(c);await c.query('COMMIT');return result;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
-export async function getField(userId:string,unitId:string){return transaction(async c=>{await authorized(c,userId,unitId);const r=await c.query<{snapshot:Snapshot}>('SELECT snapshot FROM scout_field_snapshots WHERE business_unit_id=$1',[unitId]);return r.rows[0]?.snapshot??empty();});}
+export async function getField(userId:string,unitId:string){return transaction(async c=>{const employee=await authorized(c,userId,unitId);const r=await c.query<{snapshot:Snapshot}>('SELECT snapshot FROM scout_field_snapshots WHERE business_unit_id=$1',[unitId]);return {...(r.rows[0]?.snapshot??empty()),territories:await assignedTerritories(c,unitId,employee)};});}
 export async function mutateField(userId:string,unitId:string,raw:unknown){
  const m=mutationSchema.parse(raw);const hash=createHash('sha256').update(JSON.stringify(m)).digest('hex');
  return transaction(async c=>{
@@ -34,7 +35,7 @@ export async function mutateField(userId:string,unitId:string,raw:unknown){
  await c.query('INSERT INTO scout_field_snapshots(business_unit_id) VALUES ($1) ON CONFLICT DO NOTHING',[unitId]);
  const r=await c.query<{snapshot:Snapshot}>('SELECT snapshot FROM scout_field_snapshots WHERE business_unit_id=$1 FOR UPDATE',[unitId]);const snapshot=r.rows[0]!.snapshot;
  const receipt=await c.query<{employee_id:string;payload_hash:string}>('SELECT employee_id,payload_hash FROM scout_mutation_receipts WHERE business_unit_id=$1 AND mutation_id=$2',[unitId,m.id]);
- if(receipt.rows.length){if(receipt.rows[0]!.employee_id!==employee||receipt.rows[0]!.payload_hash!==hash)throw new HttpError(409,'MUTATION_CONFLICT','Mutation ID already used.');return snapshot;}
+ if(receipt.rows.length){if(receipt.rows[0]!.employee_id!==employee||receipt.rows[0]!.payload_hash!==hash)throw new HttpError(409,'MUTATION_CONFLICT','Mutation ID already used.');return {...snapshot,territories:await assignedTerritories(c,unitId,employee)};}
  const at=new Date().toISOString();let next:Snapshot;
  try{
  if(m.kind==='appointment_set'){if(m.input.visit.id!==m.id)throw Error('Visit ID mismatch.');next=applyAppointmentSet(snapshot,m.input.visit,m.input.lead,employee,at,m.expectedRevision);}
@@ -43,6 +44,6 @@ export async function mutateField(userId:string,unitId:string,raw:unknown){
  const json=JSON.stringify(next);if(Buffer.byteLength(json)>6*1024*1024)throw new HttpError(413,'SCOUT_CAPACITY','Field capacity reached; contact administrator.');
  await c.query('UPDATE scout_field_snapshots SET snapshot=$2::jsonb,updated_at=now() WHERE business_unit_id=$1',[unitId,json]);
  await c.query('INSERT INTO scout_mutation_receipts(business_unit_id,mutation_id,employee_id,payload_hash) VALUES ($1,$2,$3,$4)',[unitId,m.id,employee,hash]);
- return next;
+ return {...next,territories:await assignedTerritories(c,unitId,employee)};
  });
 }
