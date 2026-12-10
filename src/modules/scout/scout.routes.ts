@@ -46,4 +46,19 @@ scoutRouter.post('/session/logout',async(req,res)=>{
   await revokeSession(req.auth!.sessionId,req.auth!.userId,metadata(req));
   res.status(204).end();
 });
-// Field access intentionally not mounted until explicit canvassing grants and server-side authorization exist.
+// Explicit grants are required independently of successful employee authentication.
+scoutRouter.get('/field/:unitId/access',async(req,res)=>{
+ const unitId=req.params.unitId;
+ if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(unitId))throw new HttpError(400,'INVALID_UNIT','Invalid business unit.');
+ const result=await pool.query<{id:string}>(`
+ SELECT e.id FROM employees e
+ JOIN scout_field_grants g ON g.employee_id=e.id AND g.revoked_at IS NULL
+ JOIN business_units b ON b.id=e.business_unit_id
+ JOIN users u ON u.id=e.user_id
+ WHERE e.user_id=$1 AND e.business_unit_id=$2 AND e.status='active' AND b.status='active' AND u.status='active'
+ `,[req.auth!.userId,unitId]);
+ if(!result.rows.length)throw new HttpError(403,'SCOUT_FIELD_DENIED','Scout field access has not been granted.');
+ res.json({data:{employeeId:result.rows[0]!.id,fieldEnabled:false}});
+});
+// Mutation endpoints remain disabled until transactional validation is implemented.
+
