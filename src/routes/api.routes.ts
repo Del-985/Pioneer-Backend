@@ -31,12 +31,14 @@ import { publicSiteRouter } from '../modules/sites/public-site.routes.js';
 import { adminUserRouter } from '../modules/users/admin-user.routes.js';
 import { employeePortalRouter } from '../modules/employees/employee-portal.routes.js';
 
+import { scoutUpdateRouter } from '../modules/scout/scout-update.routes.js';
 import { scoutRouter } from '../modules/scout/scout.routes.js';
 
 export const apiRouter = Router();
 
 apiRouter.use('/health', healthRouter);
 apiRouter.use('/auth', authRouter);
+apiRouter.use('/scout-updates', scoutUpdateRouter);
 apiRouter.use('/scout', scoutRouter);
 apiRouter.use('/employee', employeePortalRouter);
 apiRouter.use('/customer', customerPortalRouter);
