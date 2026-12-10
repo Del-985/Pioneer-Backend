@@ -1,4 +1,5 @@
 import { Router, type Request } from 'express';
+import {getField,mutateField} from './field.service.js';
 import { pool } from '../../db/pool.js';
 import { HttpError } from '../../lib/http-error.js';
 import { loginRateLimiter } from '../auth/auth.routes.js';
@@ -58,7 +59,8 @@ scoutRouter.get('/field/:unitId/access',async(req,res)=>{
  WHERE e.user_id=$1 AND e.business_unit_id=$2 AND e.status='active' AND b.status='active' AND u.status='active'
  `,[req.auth!.userId,unitId]);
  if(!result.rows.length)throw new HttpError(403,'SCOUT_FIELD_DENIED','Scout field access has not been granted.');
- res.json({data:{employeeId:result.rows[0]!.id,fieldEnabled:false}});
+ res.json({data:{employeeId:result.rows[0]!.id,fieldEnabled:process.env.SCOUT_FIELD_ENABLED==='true'}});
 });
-// Mutation endpoints remain disabled until transactional validation is implemented.
+scoutRouter.get('/field/:unitId',async(req,res)=>{res.json({data:await getField(req.auth!.userId,req.params.unitId)});});
+scoutRouter.post('/field/:unitId/mutations',async(req,res)=>{res.json({data:await mutateField(req.auth!.userId,req.params.unitId,req.body)});});
 
