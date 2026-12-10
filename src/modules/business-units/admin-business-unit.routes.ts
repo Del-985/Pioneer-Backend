@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import {adminScoutRouter} from '../scout/admin-scout.routes.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { requireRouteParam } from '../../lib/route-param.js';
 import { adminBookkeepingRouter } from '../bookkeeping/admin-bookkeeping.routes.js';
@@ -65,6 +66,7 @@ adminBusinessUnitRouter.use('/:businessUnitId/work-orders', adminWorkOrderRouter
 adminBusinessUnitRouter.use('/:businessUnitId/invoices', adminInvoiceRouter);
 adminBusinessUnitRouter.use('/:businessUnitId/payments', adminPaymentRouter);
 adminBusinessUnitRouter.use('/:businessUnitId/employees', adminEmployeeRouter);
+adminBusinessUnitRouter.use('/:businessUnitId/scout', adminScoutRouter);
 adminBusinessUnitRouter.use('/:businessUnitId/field', adminFieldRouter);
 adminBusinessUnitRouter.use('/:businessUnitId/payroll', adminPayrollRouter);
 adminBusinessUnitRouter.use('/:businessUnitId/vehicles', adminVehicleRouter);
