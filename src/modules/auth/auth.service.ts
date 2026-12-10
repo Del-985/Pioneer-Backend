@@ -53,6 +53,7 @@ export async function createSession(
   password: string,
   metadata: SessionMetadata,
   ttlHours = env.SESSION_TTL_HOURS,
+  audience: 'web' | 'scout' = 'web',
 ) {
   const userResult = await pool.query<UserRow>(
     `SELECT id, email, display_name, password_hash, status
@@ -87,9 +88,10 @@ export async function createSession(
          token_hash,
          expires_at,
          ip_address,
-         user_agent
+         user_agent,
+         audience
        )
-       VALUES ($1, $2, $3, $4, $5)
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id`,
       [
         user.id,
@@ -97,6 +99,7 @@ export async function createSession(
         expiresAt,
         metadata.ipAddress,
         metadata.userAgent?.slice(0, 1000) ?? null,
+        audience,
       ]
     );
 
@@ -142,7 +145,7 @@ export async function createSession(
   }
 }
 
-export async function authenticateSessionToken(token: string): Promise<AuthContext> {
+export async function authenticateSessionToken(token: string, audience: 'web' | 'scout' = 'web'): Promise<AuthContext> {
   const tokenHash = hashSessionToken(token);
   const result = await pool.query<SessionRow>(
     `SELECT
@@ -152,11 +155,11 @@ export async function authenticateSessionToken(token: string): Promise<AuthConte
        u.display_name
      FROM user_sessions s
      JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = $1
+     WHERE s.token_hash = $1 AND s.audience = $2
        AND s.revoked_at IS NULL
        AND s.expires_at > now()
        AND u.status = 'active'`,
-    [tokenHash]
+    [tokenHash, audience]
   );
 
   const session = result.rows[0];
