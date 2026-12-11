@@ -4,7 +4,7 @@ import {addVisit, current} from './canvass-domain.js';
 import type {Property,RecordInput} from './canvass-domain.js';
 export const services=['Lawn Mowing','Trimming','Landscaping','Flower Beds','Brick Borders','Yard Cleanup','Snow Removal','Salting','Other'] as const;
 export const statuses=['new','follow_up','estimate_requested','appointment_requested'] as const;
-export type Lead={id:string;propertyId:string;name:string;label?:string;phone:string;email:string;services:string[];frequency:'one_time'|'recurring'|'undecided';status:typeof statuses[number];notes:string;followUp:string;consent:boolean;photo?:string;employeeId:string;updatedAt:string;revision:number};
+export type Lead={id:string;propertyId:string;name:string;label?:string|undefined;phone:string;email:string;services:string[];frequency:'one_time'|'recurring'|'undecided';status:typeof statuses[number];notes:string;followUp:string;consent:boolean;photo?:string;employeeId:string;updatedAt:string;revision:number};
 export type LeadInput=Omit<Lead,'employeeId'|'updatedAt'|'revision'>;
 export type Mutation={id:string;kind:'visit';input:RecordInput;at:string}|{id:string;kind:'lead';input:LeadInput;expectedRevision:number;at:string}|{id:string;kind:'appointment';input:AppointmentInput;expectedRevision:number;at:string};
 export type Snapshot={properties:Property[];leads:Lead[];appointments?:Appointment[]};
