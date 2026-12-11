@@ -8,10 +8,14 @@ import type {PoolClient} from 'pg';
 import {assignedTerritories,listTerritories,saveTerritory,archiveTerritory,territoryInput} from './territory.service.js';
 import {hasBusinessUnitPermission,assertBusinessUnitPermission} from '../access/authorization.service.js';
 import {writeAuditEvent} from '../audit/admin-audit.service.js';
+import {interactionRemovalInput,removeInteraction} from './interaction-removal.js';
 async function territoryAdmin(userId:string,unitId:string){
  if(!await hasBusinessUnitPermission(userId,unitId,'scout.territories.write'))return {};
  const eligible=await pool.query<{id:string;displayName:string}>(`SELECT e.id,e.display_name AS "displayName" FROM employees e JOIN scout_field_grants g ON g.employee_id=e.id AND g.revoked_at IS NULL JOIN users u ON u.id=e.user_id AND u.status='active' WHERE e.business_unit_id=$1 AND e.status='active' ORDER BY e.display_name,e.id`,[unitId]);
  return {territoryAdmin:{territories:await listTerritories(unitId),employees:eligible.rows}};
+}
+async function adminCapabilities(userId:string,unitId:string){
+ return {...await territoryAdmin(userId,unitId),interactionAdmin:await hasBusinessUnitPermission(userId,unitId,'scout.interactions.remove')};
 }
 const id=z.string().uuid(), revision=z.number().int().min(0).max(2147483646);
 const coordinate=z.object({latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180)}).strict();
@@ -34,8 +38,28 @@ async function authorized(c:PoolClient,userId:string,unitId:string){
  return r.rows[0]!.id;
 }
 async function transaction<T>(fn:(c:PoolClient)=>Promise<T>):Promise<T>{const c=await pool.connect();try{await c.query('BEGIN');const result=await fn(c);await c.query('COMMIT');return result;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
-export async function getField(userId:string,unitId:string){const snapshot=await transaction(async c=>{const employee=await authorized(c,userId,unitId);const r=await c.query<{snapshot:Snapshot}>('SELECT snapshot FROM scout_field_snapshots WHERE business_unit_id=$1',[unitId]);return {...(r.rows[0]?.snapshot??empty()),territories:await assignedTerritories(c,unitId,employee)};});return {...snapshot,...await territoryAdmin(userId,unitId)};}
+export async function getField(userId:string,unitId:string){const snapshot=await transaction(async c=>{const employee=await authorized(c,userId,unitId);const r=await c.query<{snapshot:Snapshot}>('SELECT snapshot FROM scout_field_snapshots WHERE business_unit_id=$1',[unitId]);return {...(r.rows[0]?.snapshot??empty()),territories:await assignedTerritories(c,unitId,employee)};});return {...snapshot,...await adminCapabilities(userId,unitId)};}
+export async function removeScoutInteraction(userId:string,unitId:string,raw:unknown,source:'scout'|'admin'){
+ if(!id.safeParse(unitId).success)throw new HttpError(400,'INVALID_UNIT','Invalid business unit.');
+ const input=interactionRemovalInput.parse(raw);
+ await assertBusinessUnitPermission(userId,unitId,'scout.interactions.remove');
+ await transaction(async c=>{
+  if(source==='scout')await authorized(c,userId,unitId);
+  const r=await c.query<{snapshot:Snapshot}>('SELECT snapshot FROM scout_field_snapshots WHERE business_unit_id=$1 FOR UPDATE',[unitId]);
+  if(!r.rows[0])throw new HttpError(404,'SCOUT_NOT_FOUND','No interaction records exist.');
+  let result:ReturnType<typeof removeInteraction>;
+  try{result=removeInteraction(r.rows[0].snapshot,input);}catch(e){throw new HttpError(409,'SCOUT_CONFLICT',e instanceof Error?e.message:'Interaction removal conflict.');}
+  await c.query('UPDATE scout_field_snapshots SET snapshot=$2::jsonb,updated_at=now() WHERE business_unit_id=$1',[unitId,JSON.stringify(result.snapshot)]);
+  // Audit and removal commit atomically. Keep original mutation receipts so retries cannot recreate a deleted visit.
+  await c.query(`INSERT INTO audit_log(actor_user_id,business_unit_id,action,resource_type,resource_id,metadata) VALUES($1,$2,'scout.interaction.removed','scout_interaction',$3,$4::jsonb)`,[userId,unitId,result.visit.id,JSON.stringify({source,disposition:result.visit.disposition,originalEmployeeId:result.visit.employeeId,originalAt:result.visit.at,removedLeadId:result.removedLeadId,propertyRemoved:result.propertyRemoved,restrictionCorrected:result.visit.disposition==='do_not_knock'})]);
+ });
+}
 export async function mutateField(userId:string,unitId:string,raw:unknown){
+ if(raw&&typeof raw==='object'&&'kind' in raw&&raw.kind==='interaction_remove'){
+  const command=z.object({kind:z.literal('interaction_remove'),input:interactionRemovalInput}).strict().parse(raw);
+  await removeScoutInteraction(userId,unitId,command.input,'scout');
+  return getField(userId,unitId);
+ }
  if(raw&&typeof raw==='object'&&'kind' in raw&&(raw.kind==='territory_save'||raw.kind==='territory_archive')){
   const command=z.discriminatedUnion('kind',[
    z.object({kind:z.literal('territory_save'),territoryId:id.nullable(),input:territoryInput}).strict(),
@@ -69,5 +93,5 @@ export async function mutateField(userId:string,unitId:string,raw:unknown){
  await c.query('INSERT INTO scout_mutation_receipts(business_unit_id,mutation_id,employee_id,payload_hash) VALUES ($1,$2,$3,$4)',[unitId,m.id,employee,hash]);
  return {...next,territories:await assignedTerritories(c,unitId,employee)};
  });
- return {...snapshotResult,...await territoryAdmin(userId,unitId)};
+ return {...snapshotResult,...await adminCapabilities(userId,unitId)};
 }

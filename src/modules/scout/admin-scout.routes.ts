@@ -4,8 +4,9 @@ import {pool} from '../../db/pool.js';
 import {requireAuth} from '../../middleware/auth.js';
 import {requireRouteParam} from '../../lib/route-param.js';
 import {HttpError} from '../../lib/http-error.js';
-import {assertBusinessUnitPermission} from '../access/authorization.service.js';
+import {assertBusinessUnitPermission,hasBusinessUnitPermission} from '../access/authorization.service.js';
 import {writeAuditEvent} from '../audit/admin-audit.service.js';
+import {removeScoutInteraction} from './field.service.js';
 import {listTerritories,saveTerritory,archiveTerritory} from './territory.service.js';
 export const adminScoutRouter=Router({mergeParams:true});
 adminScoutRouter.use(requireAuth,(_req,res,next)=>{res.setHeader('Cache-Control','private, no-store');next();});
@@ -14,7 +15,7 @@ adminScoutRouter.get('/',async(req,res)=>{
  await assertBusinessUnitPermission(req.auth!.userId,unit,'employees.write');
  const staff=await pool.query(`SELECT e.id,e.display_name AS "displayName",e.status,(e.user_id IS NOT NULL) AS "linked",COALESCE(g.revoked_at IS NULL AND g.employee_id IS NOT NULL,false) AS "scoutGranted" FROM employees e LEFT JOIN scout_field_grants g ON g.employee_id=e.id WHERE e.business_unit_id=$1 ORDER BY e.display_name`,[unit]);
  const data=await pool.query('SELECT snapshot FROM scout_field_snapshots WHERE business_unit_id=$1',[unit]);
- res.json({data:{employees:staff.rows,territories:await listTerritories(unit),snapshot:data.rows[0]?.snapshot??{properties:[],leads:[],appointments:[]},fieldEnabled:process.env.SCOUT_FIELD_ENABLED==='true'}});
+ res.json({data:{employees:staff.rows,territories:await listTerritories(unit),snapshot:data.rows[0]?.snapshot??{properties:[],leads:[],appointments:[]},interactionAdmin:await hasBusinessUnitPermission(req.auth!.userId,unit,'scout.interactions.remove'),fieldEnabled:process.env.SCOUT_FIELD_ENABLED==='true'}});
 });
 adminScoutRouter.put('/grants/:employeeId',async(req,res)=>{
  const unit=z.string().uuid().parse(requireRouteParam(req,'businessUnitId')),employee=z.string().uuid().parse(requireRouteParam(req,'employeeId'));
@@ -40,4 +41,10 @@ adminScoutRouter.put('/territories/:territoryId',async(req,res)=>{
 adminScoutRouter.post('/territories/:territoryId/archive',async(req,res)=>{
  const unit=z.string().uuid().parse(requireRouteParam(req,'businessUnitId')),id=z.string().uuid().parse(requireRouteParam(req,'territoryId'));await assertBusinessUnitPermission(req.auth!.userId,unit,'employees.write');
  const {revision}=z.object({revision:z.number().int().positive()}).strict().parse(req.body);await archiveTerritory(unit,id,revision);await writeAuditEvent({actorUserId:req.auth!.userId,businessUnitId:unit,action:'scout.territory.archived',resourceType:'scout_territory',resourceId:id,metadata:{revision}});res.status(204).end();
+});
+
+adminScoutRouter.post('/interactions/remove',async(req,res)=>{
+ const unit=z.string().uuid().parse(requireRouteParam(req,'businessUnitId'));
+ await removeScoutInteraction(req.auth!.userId,unit,req.body,'admin');
+ res.status(204).end();
 });
