@@ -9,7 +9,7 @@ import {assignedTerritories} from './territory.service.js';
 const id=z.string().uuid(), revision=z.number().int().min(0).max(2147483646);
 const coordinate=z.object({latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180)}).strict();
 const visit=z.object({id,address:z.string().trim().min(5).max(300),coordinate,disposition:z.enum(dispositions),note:z.string().max(1000)}).strict();
-const lead=z.object({id,propertyId:z.string().min(5).max(300),name:z.string().trim().min(1).max(150),phone:z.string().max(25),email:z.string().max(254),services:z.array(z.enum(services)).min(1).max(services.length),frequency:z.enum(['one_time','recurring','undecided']),status:z.enum(statuses),notes:z.string().max(2000),followUp:z.string().max(10),consent:z.literal(true)}).strict();
+const lead=z.object({id,propertyId:z.string().min(5).max(300),name:z.string().trim().min(1).max(150),phone:z.string().max(25),email:z.string().max(254).default(''),services:z.array(z.enum(services)).max(services.length).default([]),frequency:z.enum(['one_time','recurring','undecided']).default('undecided'),status:z.enum(statuses).default('appointment_requested'),notes:z.string().max(2000).default(''),followUp:z.string().max(10).default(''),consent:z.boolean().default(false),label:z.string().max(150).optional()}).strict();
 const appointment=z.object({id,leadId:id,start:z.string().datetime(),end:z.string().datetime(),notes:z.string().max(2000),status:z.enum(['scheduled','completed','cancelled','no_show'])}).strict();
 const base={id,at:z.string().datetime()};
 export const mutationSchema=z.discriminatedUnion('kind',[
