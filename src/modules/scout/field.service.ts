@@ -5,7 +5,14 @@ import {HttpError} from '../../lib/http-error.js';
 import {applyMutation,applyAppointmentSet,type Snapshot,services,statuses} from './field-domain.js';
 import {dispositions} from './domain.js';
 import type {PoolClient} from 'pg';
-import {assignedTerritories} from './territory.service.js';
+import {assignedTerritories,listTerritories,saveTerritory,archiveTerritory,territoryInput} from './territory.service.js';
+import {hasBusinessUnitPermission,assertBusinessUnitPermission} from '../access/authorization.service.js';
+import {writeAuditEvent} from '../audit/admin-audit.service.js';
+async function territoryAdmin(userId:string,unitId:string){
+ if(!await hasBusinessUnitPermission(userId,unitId,'scout.territories.write'))return {};
+ const eligible=await pool.query<{id:string;displayName:string}>(`SELECT e.id,e.display_name AS "displayName" FROM employees e JOIN scout_field_grants g ON g.employee_id=e.id AND g.revoked_at IS NULL JOIN users u ON u.id=e.user_id AND u.status='active' WHERE e.business_unit_id=$1 AND e.status='active' ORDER BY e.display_name,e.id`,[unitId]);
+ return {territoryAdmin:{territories:await listTerritories(unitId),employees:eligible.rows}};
+}
 const id=z.string().uuid(), revision=z.number().int().min(0).max(2147483646);
 const coordinate=z.object({latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180)}).strict();
 const visit=z.object({id,address:z.string().trim().min(5).max(300),coordinate,disposition:z.enum(dispositions),note:z.string().max(1000)}).strict();
@@ -27,10 +34,26 @@ async function authorized(c:PoolClient,userId:string,unitId:string){
  return r.rows[0]!.id;
 }
 async function transaction<T>(fn:(c:PoolClient)=>Promise<T>):Promise<T>{const c=await pool.connect();try{await c.query('BEGIN');const result=await fn(c);await c.query('COMMIT');return result;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
-export async function getField(userId:string,unitId:string){return transaction(async c=>{const employee=await authorized(c,userId,unitId);const r=await c.query<{snapshot:Snapshot}>('SELECT snapshot FROM scout_field_snapshots WHERE business_unit_id=$1',[unitId]);return {...(r.rows[0]?.snapshot??empty()),territories:await assignedTerritories(c,unitId,employee)};});}
+export async function getField(userId:string,unitId:string){const snapshot=await transaction(async c=>{const employee=await authorized(c,userId,unitId);const r=await c.query<{snapshot:Snapshot}>('SELECT snapshot FROM scout_field_snapshots WHERE business_unit_id=$1',[unitId]);return {...(r.rows[0]?.snapshot??empty()),territories:await assignedTerritories(c,unitId,employee)};});return {...snapshot,...await territoryAdmin(userId,unitId)};}
 export async function mutateField(userId:string,unitId:string,raw:unknown){
+ if(raw&&typeof raw==='object'&&'kind' in raw&&(raw.kind==='territory_save'||raw.kind==='territory_archive')){
+  const command=z.discriminatedUnion('kind',[
+   z.object({kind:z.literal('territory_save'),territoryId:id.nullable(),input:territoryInput}).strict(),
+   z.object({kind:z.literal('territory_archive'),territoryId:id,revision:z.number().int().positive()}).strict()
+  ]).parse(raw);
+  await transaction(c=>authorized(c,userId,unitId));
+  await assertBusinessUnitPermission(userId,unitId,'scout.territories.write');
+  if(command.kind==='territory_save'){
+   const saved=await saveTerritory(unitId,command.territoryId,command.input);
+   await writeAuditEvent({actorUserId:userId,businessUnitId:unitId,action:command.territoryId?'scout.territory.updated':'scout.territory.created',resourceType:'scout_territory',resourceId:saved.id,metadata:{revision:saved.revision,source:'scout'}});
+  }else{
+   await archiveTerritory(unitId,command.territoryId,command.revision);
+   await writeAuditEvent({actorUserId:userId,businessUnitId:unitId,action:'scout.territory.archived',resourceType:'scout_territory',resourceId:command.territoryId,metadata:{source:'scout'}});
+  }
+  return getField(userId,unitId);
+ }
  const m=mutationSchema.parse(raw);const hash=createHash('sha256').update(JSON.stringify(m)).digest('hex');
- return transaction(async c=>{
+ const snapshotResult=await transaction(async c=>{
  const employee=await authorized(c,userId,unitId);
  await c.query('INSERT INTO scout_field_snapshots(business_unit_id) VALUES ($1) ON CONFLICT DO NOTHING',[unitId]);
  const r=await c.query<{snapshot:Snapshot}>('SELECT snapshot FROM scout_field_snapshots WHERE business_unit_id=$1 FOR UPDATE',[unitId]);const snapshot=r.rows[0]!.snapshot;
@@ -46,4 +69,5 @@ export async function mutateField(userId:string,unitId:string,raw:unknown){
  await c.query('INSERT INTO scout_mutation_receipts(business_unit_id,mutation_id,employee_id,payload_hash) VALUES ($1,$2,$3,$4)',[unitId,m.id,employee,hash]);
  return {...next,territories:await assignedTerritories(c,unitId,employee)};
  });
+ return {...snapshotResult,...await territoryAdmin(userId,unitId)};
 }
