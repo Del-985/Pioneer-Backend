@@ -1,0 +1,63 @@
+import { Router, type Request } from 'express';
+import { HttpError } from '../../lib/http-error.js';
+import { markMobileAuthenticated } from '../../middleware/auth.js';
+import { loginRateLimiter } from '../auth/auth.routes.js';
+import { loginSchema } from '../auth/auth.schemas.js';
+import { createSession,authenticateSessionToken,getAccessSummary,revokeSession } from '../auth/auth.service.js';
+import { adminOverviewRouter } from '../admin/admin-overview.routes.js';
+import { adminBusinessUnitRouter } from '../business-units/admin-business-unit.routes.js';
+import { adminLegalEntityRouter } from '../legal-entities/admin-legal-entity.routes.js';
+import { adminUserRouter } from '../users/admin-user.routes.js';
+import { healthRouter } from '../health/health.routes.js';
+import { allowedMobileOperation,hasMobileAdminAccess } from './admin-mobile-policy.js';
+
+export const adminMobileRouter=Router();
+const meta=(req:Request)=>({ipAddress:req.ip??null,userAgent:req.get('user-agent')??null});
+adminMobileRouter.use((req,res,next)=>{
+ res.setHeader('Cache-Control','private, no-store');
+ if(process.env.ADMIN_MOBILE_ENABLED!=='true')return next(new HttpError(503,'ADMIN_MOBILE_DISABLED','Native administration is not enabled.'));
+ if(req.get('origin')||req.get('sec-fetch-site')||req.get('cookie'))return next(new HttpError(403,'ADMIN_MOBILE_NATIVE_ONLY','Native administration requires an isolated native session.'));
+ next();
+});
+adminMobileRouter.post('/session/login',loginRateLimiter,async(req,res)=>{
+ const input=loginSchema.parse(req.body);
+ const session=await createSession(input.email,input.password,meta(req),4,'admin_mobile');
+ try{
+  const access=await getAccessSummary(session.user.id);
+  if(!hasMobileAdminAccess(access))throw new HttpError(403,'ADMIN_MOBILE_DENIED','Administrative access is required.');
+  res.json({data:{token:session.token,expiresAt:session.expiresAt,user:session.user,access}});
+ }catch(error){
+  const auth=await authenticateSessionToken(session.token,'admin_mobile');
+  await revokeSession(auth.sessionId,auth.userId,meta(req));
+  throw error;
+ }
+});
+adminMobileRouter.use(async(req,_res,next)=>{
+ const match=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.get('authorization')??'');
+ if(!match)throw new HttpError(401,'UNAUTHENTICATED','Native administration authentication is required.');
+ req.auth=await authenticateSessionToken(match[1]!,'admin_mobile');
+ next();
+});
+adminMobileRouter.post('/session/logout',async(req,res)=>{
+ await revokeSession(req.auth!.sessionId,req.auth!.userId,meta(req));
+ res.status(204).end();
+});
+adminMobileRouter.use(async(req,_res,next)=>{
+ const access=await getAccessSummary(req.auth!.userId);
+ if(!hasMobileAdminAccess(access))throw new HttpError(403,'ADMIN_MOBILE_DENIED','Administrative access is required.');
+ markMobileAuthenticated(req);
+ next();
+});
+adminMobileRouter.get('/me',async(req,res)=>{
+ const {userId:id,email,displayName}=req.auth!;
+ res.json({data:{user:{id,email,displayName},access:await getAccessSummary(id)}});
+});
+adminMobileRouter.use((req,_res,next)=>{
+ if(!allowedMobileOperation(req.method,req.path))return next(new HttpError(403,'ADMIN_MOBILE_OPERATION_DENIED','This operation is not enabled for mobile administration.'));
+ next();
+});
+adminMobileRouter.use('/overview',adminOverviewRouter);
+adminMobileRouter.use('/business-units',adminBusinessUnitRouter);
+adminMobileRouter.use('/legal-entities',adminLegalEntityRouter);
+adminMobileRouter.use('/users',adminUserRouter);
+adminMobileRouter.use('/health',healthRouter);

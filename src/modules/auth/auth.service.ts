@@ -53,7 +53,7 @@ export async function createSession(
   password: string,
   metadata: SessionMetadata,
   ttlHours = env.SESSION_TTL_HOURS,
-  audience: 'web' | 'scout' = 'web',
+  audience: 'web' | 'scout' | 'admin_mobile' = 'web',
 ) {
   const userResult = await pool.query<UserRow>(
     `SELECT id, email, display_name, password_hash, status
@@ -145,7 +145,7 @@ export async function createSession(
   }
 }
 
-export async function authenticateSessionToken(token: string, audience: 'web' | 'scout' = 'web'): Promise<AuthContext> {
+export async function authenticateSessionToken(token: string, audience: 'web' | 'scout' | 'admin_mobile' = 'web'): Promise<AuthContext> {
   const tokenHash = hashSessionToken(token);
   const result = await pool.query<SessionRow>(
     `SELECT

@@ -34,7 +34,10 @@ import { employeePortalRouter } from '../modules/employees/employee-portal.route
 import { scoutUpdateRouter } from '../modules/scout/scout-update.routes.js';
 import { scoutRouter } from '../modules/scout/scout.routes.js';
 
+import { adminMobileRouter } from '../modules/admin-mobile/admin-mobile.routes.js';
+
 export const apiRouter = Router();
+apiRouter.use('/admin-mobile', adminMobileRouter);
 
 apiRouter.use('/health', healthRouter);
 apiRouter.use('/auth', authRouter);

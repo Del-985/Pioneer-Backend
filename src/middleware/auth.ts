@@ -64,8 +64,15 @@ export const requireEmployeePortalAuth: RequestHandler = async (req, res, next) 
   }
 };
 
+// Only the dedicated mobile router may mark a server-verified request.
+const mobileAuthenticated = new WeakSet<Request>();
+export function markMobileAuthenticated(req: Request): void {
+  if (!req.auth) throw new HttpError(401, 'UNAUTHENTICATED', 'Authentication is required.');
+  mobileAuthenticated.add(req);
+}
 export const requireAuth: RequestHandler = async (req, _res, next) => {
   try {
+    if (mobileAuthenticated.has(req) && req.auth) { next(); return; }
     const token = getSessionToken(req);
     if (!token) {
       throw new HttpError(401, 'UNAUTHENTICATED', 'Authentication is required.');

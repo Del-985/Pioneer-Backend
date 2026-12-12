@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 const read=(p:string)=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 test('Scout sessions use a separate audience and web remains default',()=>{
  const source=read('src/modules/auth/auth.service.ts');
- assert.match(source,/audience: 'web' \| 'scout' = 'web'/);
+ assert.match(source,/audience: 'web' \| 'scout' \| 'admin_mobile' = 'web'/);
  assert.match(source,/s\.audience = \$2/);
  assert.match(source,/\[tokenHash, audience\]/);
  assert.match(read('migrations/067_scout_session_audience.sql'),/DEFAULT 'web'/);
