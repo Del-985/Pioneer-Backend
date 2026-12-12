@@ -97,3 +97,19 @@ export async function verifyUploadedObject(storageKey: string, contentType: stri
       'The photo was not found in object storage. Complete the upload before confirming.');
   }
 }
+
+export async function readBoundedObject(storageKey:string,maxBytes:number):Promise<Buffer>{
+ const config=requireStorageConfig();
+ const result=await storageClient().send(new GetObjectCommand({Bucket:config.bucket,Key:storageKey}));
+ if(!result.Body)throw new HttpError(404,'OBJECT_MISSING','Object content unavailable.');
+ const chunks:Buffer[]=[];let size=0;
+ for await(const chunk of result.Body as AsyncIterable<Uint8Array>){
+  size+=chunk.length;if(size>maxBytes)throw new HttpError(413,'OBJECT_TOO_LARGE','File exceeds mobile size limit.');
+  chunks.push(Buffer.from(chunk));
+ }
+ return Buffer.concat(chunks);
+}
+export async function putBoundedObject(storageKey:string,contentType:string,content:Buffer){
+ const config=requireStorageConfig();
+ await storageClient().send(new PutObjectCommand({Bucket:config.bucket,Key:storageKey,ContentType:contentType,ContentLength:content.length,Body:content}));
+}

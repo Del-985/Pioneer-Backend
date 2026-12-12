@@ -9,6 +9,7 @@ import {
   createDownloadUrl,
   createUploadUrl,
   isObjectStorageConfigured,
+  readBoundedObject,putBoundedObject,verifyUploadedObject,
 } from '../bookkeeping/object-storage.service.js';
 import {
   createFormSchema,
@@ -228,7 +229,8 @@ export async function storeFormContent(
   userId: string,
   businessUnitId: string,
   formId: string,
-  content: Buffer
+  content: Buffer,
+  mobileProxy = false
 ) {
   await assertBusinessUnitPermission(userId, businessUnitId, 'forms.write');
   const formFile = await getFormFile(businessUnitId, formId);
@@ -241,7 +243,7 @@ export async function storeFormContent(
   if (formFile.file_status !== 'active') {
     throw new HttpError(409, 'FORM_FILE_ARCHIVED', 'The file attached to this form is archived.');
   }
-  if (formFile.file_metadata?.storageProvider !== 'database') {
+  if (formFile.file_metadata?.storageProvider !== 'database' && !(mobileProxy && formFile.file_metadata?.storageProvider === 'object_storage')) {
     throw new HttpError(409, 'FORM_STORAGE_PROVIDER_MISMATCH', 'This form file uses external object storage.');
   }
   if (content.length < 1 || content.length > 25 * 1024 * 1024) {
@@ -252,6 +254,14 @@ export async function storeFormContent(
     throw new HttpError(400, 'FORM_FILE_SIZE_MISMATCH', 'Uploaded file size does not match the prepared form upload.');
   }
 
+  if(mobileProxy && formFile.file_metadata?.storageProvider==='object_storage'){
+    if(!formFile.storage_key||!formFile.content_type)throw new HttpError(409,'FORM_FILE_REQUIRED','Storage metadata unavailable.');
+    await putBoundedObject(formFile.storage_key,formFile.content_type,content);
+    await verifyUploadedObject(formFile.storage_key,formFile.content_type,content.length);
+    await pool.query("UPDATE files SET metadata=jsonb_set(metadata,'{uploadStatus}','\"uploaded\"'::jsonb,true) WHERE id=$1 AND business_unit_id=$2",[formFile.file_id,businessUnitId]);
+    await writeAuditEvent({actorUserId:userId,businessUnitId,action:'form.file_stored',resourceType:'form',resourceId:formId,metadata:{fileId:formFile.file_id,byteSize:content.length,storageProvider:'object_storage'}});
+    return {id:formId,fileId:formFile.file_id,byteSize:content.length};
+  }
   await pool.query(
     `INSERT INTO form_file_contents (file_id, content)
      VALUES ($1,$2)
@@ -369,7 +379,7 @@ export async function getFormDownload(userId: string, businessUnitId: string, fo
   };
 }
 
-export async function getStoredFormContent(userId: string, businessUnitId: string, formId: string) {
+export async function getStoredFormContent(userId: string, businessUnitId: string, formId: string, mobileProxy = false) {
   await assertBusinessUnitPermission(userId, businessUnitId, 'forms.read');
   const formFile = await getFormFile(businessUnitId, formId);
   if (formFile.form_status !== 'active') {
@@ -388,6 +398,12 @@ export async function getStoredFormContent(userId: string, businessUnitId: strin
     throw new HttpError(409, 'FORM_UPLOAD_INCOMPLETE', 'The form file upload has not been completed.');
   }
 
+  if(mobileProxy && formFile.file_metadata?.storageProvider==='object_storage'){
+    if(!formFile.storage_key)throw new HttpError(404,'FORM_FILE_NOT_FOUND','Object key missing.');
+    const content=await readBoundedObject(formFile.storage_key,25*1024*1024);
+    if(formFile.byte_size!==null&&content.length!==Number(formFile.byte_size))throw new HttpError(409,'FORM_FILE_SIZE_MISMATCH','Stored size mismatch.');
+    return {content,fileName:formFile.file_name,contentType:formFile.content_type||'application/octet-stream',byteSize:content.length};
+  }
   const result = await pool.query<StoredFormContent>(
     `SELECT ffc.content, fi.file_name, fi.content_type, fi.byte_size::text
      FROM form_file_contents ffc

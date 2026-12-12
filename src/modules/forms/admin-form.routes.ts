@@ -53,7 +53,7 @@ async function storeDatabaseFormContent(req: express.Request, res: express.Respo
   if (!Buffer.isBuffer(req.body)) {
     throw new HttpError(400, 'FORM_FILE_REQUIRED', 'A form file is required.');
   }
-  res.json({ data: await storeFormContent(req.auth!.userId, businessUnitId, formId, req.body) });
+  res.json({ data: await storeFormContent(req.auth!.userId, businessUnitId, formId, req.body, req.originalUrl.startsWith('/api/admin-mobile/')) });
 }
 
 adminFormRouter.post(
@@ -74,7 +74,7 @@ adminFormRouter.put(
 adminFormRouter.get('/:formId/content', requireAuth, async (req, res) => {
   const businessUnitId = requireRouteParam(req, 'businessUnitId');
   const formId = requireRouteParam(req, 'formId');
-  const stored = await getStoredFormContent(req.auth!.userId, businessUnitId, formId);
+  const stored = await getStoredFormContent(req.auth!.userId, businessUnitId, formId, req.originalUrl.startsWith('/api/admin-mobile/'));
   res.setHeader('Content-Type', stored.contentType);
   res.setHeader('Content-Length', String(stored.content.length));
   res.attachment(stored.fileName);

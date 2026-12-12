@@ -11,6 +11,13 @@ import { adminUserRouter } from '../users/admin-user.routes.js';
 import { healthRouter } from '../health/health.routes.js';
 import { allowedMobileOperation,hasMobileAdminAccess } from './admin-mobile-policy.js';
 
+import { adminSiteRouter } from '../sites/admin-site.routes.js';
+import { adminConsolidatedReportRouter } from '../reporting/admin-reporting.routes.js';
+import { adminAccessRouter } from '../access/admin-access.routes.js';
+import { listSessions,revokeOwnSession,revokeOtherSessions } from '../auth/session.service.js';
+import { changePassword } from '../auth/password-management.service.js';
+import { changePasswordSchema } from '../auth/auth.schemas.js';
+import { requireRouteParam } from '../../lib/route-param.js';
 export const adminMobileRouter=Router();
 const meta=(req:Request)=>({ipAddress:req.ip??null,userAgent:req.get('user-agent')??null});
 adminMobileRouter.use((req,res,next)=>{
@@ -52,6 +59,10 @@ adminMobileRouter.get('/me',async(req,res)=>{
  const {userId:id,email,displayName}=req.auth!;
  res.json({data:{user:{id,email,displayName},access:await getAccessSummary(id)}});
 });
+adminMobileRouter.get('/account/sessions',async(req,res)=>res.json({data:await listSessions(req.auth!.userId,req.auth!.sessionId)}));
+adminMobileRouter.delete('/account/sessions/:sessionId',async(req,res)=>{await revokeOwnSession(req.auth!.userId,requireRouteParam(req,'sessionId'),meta(req));res.status(204).end();});
+adminMobileRouter.post('/account/sessions/revoke-others',async(req,res)=>res.json({data:{revoked:await revokeOtherSessions(req.auth!.userId,req.auth!.sessionId,meta(req))}}));
+adminMobileRouter.post('/account/password/change',loginRateLimiter,async(req,res)=>{const input=changePasswordSchema.parse(req.body);await changePassword(req.auth!.userId,input.currentPassword,input.newPassword,req.auth!.sessionId,meta(req));res.status(204).end();});
 adminMobileRouter.use((req,_res,next)=>{
  if(!allowedMobileOperation(req.method,req.path))return next(new HttpError(403,'ADMIN_MOBILE_OPERATION_DENIED','This operation is not enabled for mobile administration.'));
  next();
@@ -61,3 +72,7 @@ adminMobileRouter.use('/business-units',adminBusinessUnitRouter);
 adminMobileRouter.use('/legal-entities',adminLegalEntityRouter);
 adminMobileRouter.use('/users',adminUserRouter);
 adminMobileRouter.use('/health',healthRouter);
+
+adminMobileRouter.use('/sites',adminSiteRouter);
+adminMobileRouter.use('/reporting',adminConsolidatedReportRouter);
+adminMobileRouter.use('/access',adminAccessRouter);
