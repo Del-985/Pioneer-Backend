@@ -26,7 +26,7 @@ export const updateBusinessUnitFeaturesSchema = z.object({
   features: z.array(z.object({
     key: featureKeySchema,
     enabled: z.boolean(),
-    config: z.record(z.unknown()).default({}),
+    config: z.record(z.string(),z.unknown()).default({}),
   })).min(1).max(100),
 }).superRefine((value, ctx) => {
   const seen = new Set<string>();

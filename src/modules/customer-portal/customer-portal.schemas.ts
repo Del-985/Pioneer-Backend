@@ -68,7 +68,7 @@ export const customerPropertyCreateSchema = z.object({
   state: z.string().trim().min(2).max(80),
   postalCode: z.string().trim().min(3).max(20),
   isPrimary: z.boolean().default(false),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(),z.unknown()).default({}),
 });
 
 export const customerPropertyUpdateSchema = z.object({
@@ -79,7 +79,7 @@ export const customerPropertyUpdateSchema = z.object({
   state: z.string().trim().min(2).max(80).optional(),
   postalCode: z.string().trim().min(3).max(20).optional(),
   isPrimary: z.boolean().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(),z.unknown()).optional(),
 }).refine((value) => Object.keys(value).length > 0, {
   message: 'At least one property field is required.',
 });
@@ -142,7 +142,7 @@ export const adminBookingSlotCreateSchema = z.object({
   endsAt: z.string().datetime({ offset: true }),
   capacity: z.number().int().min(1).max(100).default(1),
   serviceTypes: z.array(serviceTypeSchema).max(20).default([]),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(),z.unknown()).default({}),
 }).superRefine((value, context) => {
   const startsAt = new Date(value.startsAt);
   const endsAt = new Date(value.endsAt);
@@ -178,7 +178,7 @@ export const adminBookingSlotUpdateSchema = z.object({
   capacity: z.number().int().min(1).max(100).optional(),
   serviceTypes: z.array(serviceTypeSchema).max(20).optional(),
   status: z.enum(['open', 'closed']).optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(),z.unknown()).optional(),
 }).superRefine((value, context) => {
   if (Object.keys(value).length === 0) {
     context.addIssue({

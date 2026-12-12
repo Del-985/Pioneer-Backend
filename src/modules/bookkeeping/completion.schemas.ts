@@ -213,7 +213,7 @@ export const updateRecurringSchema = z.object({
   endDate: dateSchema.nullable().optional(),
   nextRunDate: dateSchema.optional(),
   enabled: z.boolean().optional(),
-  template: z.record(z.unknown()).optional(),
+  template: z.record(z.string(),z.unknown()).optional(),
 }).refine((value) => Object.keys(value).some((key) => key !== 'businessUnitId'), {
   message: 'At least one editable field is required.',
 });

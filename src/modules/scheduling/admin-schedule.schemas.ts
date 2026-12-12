@@ -20,7 +20,7 @@ export const createScheduleEntrySchema = z.object({
   endsAt: z.string().datetime().nullable().optional(),
   allDay: z.boolean().default(false),
   status: status.default('scheduled'),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(),z.unknown()).default({}),
 }).refine((v) => !v.endsAt || new Date(v.endsAt) >= new Date(v.startsAt), {
   message: 'endsAt must not be before startsAt.',
   path: ['endsAt'],
@@ -36,5 +36,5 @@ export const updateScheduleEntrySchema = z.object({
   endsAt: z.string().datetime().nullable().optional(),
   allDay: z.boolean().optional(),
   status: status.optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(),z.unknown()).optional(),
 }).refine((v) => Object.keys(v).length > 0, { message: 'At least one field is required.' });

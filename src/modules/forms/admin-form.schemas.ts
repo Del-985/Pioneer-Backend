@@ -13,7 +13,7 @@ export const createFormSchema = z.object({
   category: z.string().trim().min(1).max(80).default('general'),
   version: z.string().trim().min(1).max(40).default('1'),
   fileId: z.string().uuid().nullable().optional(),
-  schema: z.record(z.unknown()).default({}),
+  schema: z.record(z.string(),z.unknown()).default({}),
 });
 
 export const createFormUploadIntentSchema = z.object({
@@ -21,7 +21,7 @@ export const createFormUploadIntentSchema = z.object({
   description: z.string().trim().max(2000).nullable().optional(),
   category: z.string().trim().min(1).max(80).default('general'),
   version: z.string().trim().min(1).max(40).default('1'),
-  schema: z.record(z.unknown()).default({}),
+  schema: z.record(z.string(),z.unknown()).default({}),
   fileName: z.string().trim().min(1).max(255),
   contentType: z.string().trim().min(1).max(200),
   byteSize: z.coerce.number().int().min(1).max(25 * 1024 * 1024),
@@ -33,6 +33,6 @@ export const updateFormSchema = z.object({
   description: z.string().trim().max(2000).nullable().optional(),
   category: z.string().trim().min(1).max(80).optional(),
   fileId: z.string().uuid().nullable().optional(),
-  schema: z.record(z.unknown()).optional(),
+  schema: z.record(z.string(),z.unknown()).optional(),
   status: z.enum(['active', 'archived']).optional(),
 }).refine((v) => Object.keys(v).length > 0, { message: 'At least one field is required.' });

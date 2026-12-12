@@ -10,8 +10,8 @@ export const siteProfileSchema = z.object({
   faviconUrl: nullableText(2000),
   contactEmail: z.string().trim().email().max(254).nullable(),
   contactPhone: nullableText(40),
-  socialLinks: z.record(z.unknown()),
-  metadata: z.record(z.unknown()),
+  socialLinks: z.record(z.string(),z.unknown()),
+  metadata: z.record(z.string(),z.unknown()),
 });
 
 export const sitePageSchema = z.object({
@@ -19,7 +19,7 @@ export const sitePageSchema = z.object({
   navigationLabel: nullableText(120),
   showInNavigation: z.boolean(),
   navigationOrder: z.number().int().min(-10000).max(10000),
-  content: z.record(z.unknown()),
+  content: z.record(z.string(),z.unknown()),
   seoTitle: nullableText(200),
   seoDescription: nullableText(500),
   status: z.enum(['draft', 'published', 'archived']),
