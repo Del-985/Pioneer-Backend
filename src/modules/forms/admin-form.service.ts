@@ -391,7 +391,7 @@ export async function getStoredFormContent(userId: string, businessUnitId: strin
   if (formFile.file_status !== 'active') {
     throw new HttpError(409, 'FORM_FILE_ARCHIVED', 'The file attached to this form is archived.');
   }
-  if (formFile.file_metadata?.storageProvider !== 'database') {
+  if (formFile.file_metadata?.storageProvider !== 'database' && !(mobileProxy && formFile.file_metadata?.storageProvider === 'object_storage')) {
     throw new HttpError(409, 'FORM_STORAGE_PROVIDER_MISMATCH', 'This form file uses external object storage.');
   }
   if (formFile.file_metadata?.uploadStatus !== 'uploaded') {
