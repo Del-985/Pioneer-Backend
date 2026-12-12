@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {createBookkeepingAttachmentUploadIntent,storeBookkeepingAttachmentContent,completeBookkeepingAttachment,getStoredBookkeepingAttachmentContent,deleteBookkeepingAttachment} from '../src/modules/bookkeeping/attachment.service.js';
+import {createBookkeepingAttachmentUploadIntent,storeBookkeepingAttachmentContent,storeBookkeepingAttachmentStream,completeBookkeepingAttachment,getStoredBookkeepingAttachmentContent,deleteBookkeepingAttachment} from '../src/modules/bookkeeping/attachment.service.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
@@ -197,7 +197,9 @@ test('financial evidence is checksum verified, write-once, and deletion archives
   const id=intent.attachment.id;
   await assert.rejects(completeBookkeepingAttachment(ids.user,ids.unitA,id),/upload the document/i);
   await assert.rejects(storeBookkeepingAttachmentContent(ids.user,ids.unitA,id,Buffer.alloc(bytes.length)),/checksum/i);
-  const results=await Promise.allSettled([storeBookkeepingAttachmentContent(ids.user,ids.unitA,id,bytes),storeBookkeepingAttachmentContent(ids.user,ids.unitA,id,bytes)]);
+  await assert.rejects(storeBookkeepingAttachmentStream(ids.user,ids.unitA,id,(async function*(){yield bytes;yield Buffer.from('extra');})()),/size|exceeds/i);
+  await assert.rejects(storeBookkeepingAttachmentStream(ids.user,ids.unitA,id,(async function*(){yield bytes.subarray(0,3);})()),/size/i);
+  const results=await Promise.allSettled([storeBookkeepingAttachmentStream(ids.user,ids.unitA,id,(async function*(){yield bytes.subarray(0,3);yield bytes.subarray(3);})()),storeBookkeepingAttachmentContent(ids.user,ids.unitA,id,bytes)]);
   assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
   assert.equal((await completeBookkeepingAttachment(ids.user,ids.unitA,id)).checksumSha256,checksum);
   await assert.rejects(storeBookkeepingAttachmentContent(ids.user,ids.unitA,id,bytes),/new attachment/i);

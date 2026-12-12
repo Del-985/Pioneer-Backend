@@ -1,5 +1,5 @@
 import { env } from '../../config/env.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { verifiedDocumentChecksum } from './document-integrity.js';
 import type { z } from 'zod';
@@ -271,28 +271,47 @@ async function sealAttachment(client: PoolClient, row: AttachmentRow, checksum: 
   );
 }
 
-export async function storeBookkeepingAttachmentContent(
-  userId: string, businessUnitId: string, attachmentId: string, content: Buffer
-) {
-  await assertBookkeepingBusinessUnit(userId, businessUnitId, 'bookkeeping.write');
+// Stream incoming bytes into transaction-local bounded chunks. The final
+// immutable bytea is assembled inside PostgreSQL, not in the Node heap.
+export async function storeBookkeepingAttachmentStream(
+  userId:string,businessUnitId:string,attachmentId:string,source:AsyncIterable<Uint8Array>
+){
+  await assertBookkeepingBusinessUnit(userId,businessUnitId,'bookkeeping.write');
   return withAttachmentLock(businessUnitId,attachmentId,async(row,client)=>{
     assertAttachmentActive(row);
-    if (row.file_metadata?.storageProvider !== 'database') {
-      throw new HttpError(409,'ATTACHMENT_STORAGE_PROVIDER_MISMATCH','This attachment uses external object storage.');
+    if(row.file_metadata?.storageProvider!=='database')throw new HttpError(409,'ATTACHMENT_STORAGE_PROVIDER_MISMATCH','This attachment uses external object storage.');
+    if(row.file_metadata?.uploadStatus==='uploaded'||row.file_metadata?.sealedAt)throw new HttpError(409,'ATTACHMENT_IMMUTABLE','Upload a new attachment to correct this document.');
+    const expected=Number(row.byte_size);
+    if(!Number.isSafeInteger(expected)||expected<1||expected>env.BOOKKEEPING_UPLOAD_MAX_BYTES)throw new HttpError(400,'DOCUMENT_SIZE_INVALID','Document size is invalid.');
+    await client.query('CREATE TEMP TABLE pioneer_upload_chunks (seq integer PRIMARY KEY, content bytea NOT NULL) ON COMMIT DROP');
+    const digest=createHash('sha256'),buffer=Buffer.alloc(256*1024);
+    let total=0,used=0,seq=0;
+    const flush=async()=>{if(used){await client.query('INSERT INTO pg_temp.pioneer_upload_chunks(seq,content) VALUES($1,$2)',[seq++,buffer.subarray(0,used)]);used=0;}};
+    for await(const raw of source){
+      const chunk=Buffer.isBuffer(raw)?raw:Buffer.from(raw);
+      total+=chunk.length;
+      if(total>expected||total>env.BOOKKEEPING_UPLOAD_MAX_BYTES)throw new HttpError(413,'DOCUMENT_SIZE_MISMATCH','Document exceeds the upload intent.');
+      digest.update(chunk);
+      for(let offset=0;offset<chunk.length;){
+        const n=Math.min(buffer.length-used,chunk.length-offset);
+        chunk.copy(buffer,used,offset,offset+n);used+=n;offset+=n;
+        if(used===buffer.length)await flush();
+      }
     }
-    if (row.file_metadata?.uploadStatus === 'uploaded' || row.file_metadata?.sealedAt) {
-      throw new HttpError(409,'ATTACHMENT_IMMUTABLE','Upload a new attachment to correct this document.');
-    }
-    const checksum = verifiedDocumentChecksum(content, row.byte_size, row.checksum_sha256, env.BOOKKEEPING_UPLOAD_MAX_BYTES);
-    // No upsert: existing content is never replaced, even if metadata is inconsistent.
-    const stored = await client.query(
-      'INSERT INTO bookkeeping_attachment_contents(file_id,content) VALUES($1,$2) ON CONFLICT(file_id) DO NOTHING RETURNING file_id',
-      [row.file_id,content]
-    );
-    if (!stored.rows[0]) throw new HttpError(409,'ATTACHMENT_IMMUTABLE','This document already has stored content.');
+    if(total!==expected)throw new HttpError(409,'DOCUMENT_SIZE_MISMATCH','Document size does not match the upload intent.');
+    const checksum=digest.digest('hex');
+    if(row.checksum_sha256&&row.checksum_sha256.toLowerCase()!==checksum)throw new HttpError(409,'DOCUMENT_CHECKSUM_MISMATCH','Document checksum does not match the upload intent.');
+    await flush();
+    // Recheck the grant after receiving the stream, before committing evidence.
+    await assertBookkeepingBusinessUnit(userId,businessUnitId,'bookkeeping.write');
+    const stored=await client.query("INSERT INTO bookkeeping_attachment_contents(file_id,content) SELECT $1,string_agg(content,''::bytea ORDER BY seq) FROM pg_temp.pioneer_upload_chunks ON CONFLICT(file_id) DO NOTHING RETURNING file_id",[row.file_id]);
+    if(!stored.rows[0])throw new HttpError(409,'ATTACHMENT_IMMUTABLE','This document already has stored content.');
     await sealAttachment(client,row,checksum,userId);
-    return {id:attachmentId,fileId:row.file_id,byteSize:content.length};
+    return {id:attachmentId,fileId:row.file_id,byteSize:total};
   });
+}
+export async function storeBookkeepingAttachmentContent(userId:string,businessUnitId:string,attachmentId:string,content:Buffer){
+  return storeBookkeepingAttachmentStream(userId,businessUnitId,attachmentId,(async function*(){yield content;})());
 }
 
 export async function completeBookkeepingAttachment(userId: string, businessUnitId: string, attachmentId: string) {

@@ -16,7 +16,7 @@ import {
   getBookkeepingAttachmentDownload,
   getStoredBookkeepingAttachmentContent,
   listBookkeepingAttachments,
-  storeBookkeepingAttachmentContent,
+  storeBookkeepingAttachmentStream,
 } from './attachment.service.js';
 import {
   attachmentBusinessUnitBodySchema,
@@ -87,20 +87,17 @@ bookkeepingAttachmentRouter.get('/attachments/:attachmentId', async (req, res) =
 bookkeepingAttachmentRouter.post(
   '/attachments/:attachmentId/content',
   uploadLimiter, boundUpload,
-  express.raw({ type: 'application/octet-stream', inflate: false, limit: env.BOOKKEEPING_UPLOAD_MAX_BYTES }),
-  async (req, res) => {
-    const businessUnitId = queryBusinessUnitId(req.query);
-    if (!Buffer.isBuffer(req.body)) {
-      throw new HttpError(400, 'ATTACHMENT_FILE_REQUIRED', 'An attachment file is required.');
-    }
-    res.json({
-      data: await storeBookkeepingAttachmentContent(
-        req.auth!.userId,
-        businessUnitId,
-        requireRouteParam(req, 'attachmentId'),
-        req.body
-      ),
-    });
+  async (req,res)=>{
+    const businessUnitId=queryBusinessUnitId(req.query);
+    if(!req.is('application/octet-stream')||(req.get('content-encoding')??'identity').toLowerCase()!=='identity')throw new HttpError(415,'ATTACHMENT_CONTENT_TYPE','Send an uncompressed binary document.');
+    const length=req.get('content-length');
+    if(length!==undefined&&(!/^\d+$/.test(length)||Number(length)>env.BOOKKEEPING_UPLOAD_MAX_BYTES))throw new HttpError(413,'UPLOAD_TOO_LARGE','Attachment exceeds permitted size.');
+    // A stalled client must not hold a database connection indefinitely.
+    const deadline=setTimeout(()=>req.destroy(),60_000);
+    try{
+      const data=await storeBookkeepingAttachmentStream(req.auth!.userId,businessUnitId,requireRouteParam(req,'attachmentId'),req.iterator({destroyOnReturn:false}) as AsyncIterable<Buffer>);
+      res.json({data});
+    }finally{clearTimeout(deadline);}
   }
 );
 
