@@ -87,16 +87,18 @@ export async function updateFile(userId: string, businessUnitId: string, fileId:
   );
   const row = current.rows[0];
   if (!row) throw new HttpError(404, 'FILE_NOT_FOUND', 'File not found.');
+  if(row.category==='bookkeeping_attachment')throw new HttpError(409,'ATTACHMENT_MANAGED','Use the bookkeeping attachment API to manage financial documents.');
 
   const result = await pool.query<FileRow>(
     `UPDATE files SET file_name=$3, category=$4, status=$5, metadata=$6::jsonb
-     WHERE id=$1 AND business_unit_id=$2
+     WHERE id=$1 AND business_unit_id=$2 AND NOT EXISTS (SELECT 1 FROM bookkeeping_attachments ba WHERE ba.file_id=files.id)
      RETURNING id, storage_key, file_name, content_type, byte_size::text, checksum_sha256,
                category, status, metadata, uploaded_by_user_id, created_at, updated_at`,
     [fileId, businessUnitId, input.fileName ?? row.file_name, input.category ?? row.category,
      input.status ?? row.status, JSON.stringify(input.metadata ?? row.metadata)]
   );
-  const updated = result.rows[0]!;
+  const updated = result.rows[0];
+  if(!updated)throw new HttpError(409,'ATTACHMENT_MANAGED','Use the bookkeeping attachment API to manage financial documents.');
   await writeAuditEvent({ actorUserId: userId, businessUnitId, action: 'file.updated', resourceType: 'file', resourceId: fileId, metadata: input });
   return mapFile(updated);
 }

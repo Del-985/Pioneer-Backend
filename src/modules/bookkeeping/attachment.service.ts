@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
+import { verifiedDocumentChecksum } from './document-integrity.js';
 import type { z } from 'zod';
 import { pool } from '../../db/pool.js';
 import { HttpError } from '../../lib/http-error.js';
@@ -13,6 +15,7 @@ import {
   createDownloadUrl,
   createUploadUrl,
   isObjectStorageConfigured,
+  readVerifiedDocumentObject, putBoundedObject,
 } from './object-storage.service.js';
 
 type ListQuery = z.infer<typeof attachmentListQuerySchema>;
@@ -82,9 +85,9 @@ const selectAttachment = `
   FROM bookkeeping_attachments ba
   JOIN files f ON f.id=ba.file_id`;
 
-async function loadAttachmentRow(businessUnitId: string, attachmentId: string) {
-  const result = await pool.query<AttachmentRow>(
-    `${selectAttachment} WHERE ba.id=$1 AND ba.business_unit_id=$2`,
+async function loadAttachmentRow(businessUnitId: string, attachmentId: string, client?: PoolClient) {
+  const result = await (client ?? pool).query<AttachmentRow>(
+    `${selectAttachment} WHERE ba.id=$1 AND ba.business_unit_id=$2${client ? ' FOR UPDATE OF ba,f' : ''}`,
     [attachmentId, businessUnitId]
   );
   const row = result.rows[0];
@@ -120,8 +123,9 @@ export async function createBookkeepingAttachmentUploadIntent(userId: string, in
   const context = await assertBookkeepingBusinessUnit(userId, input.businessUnitId, 'bookkeeping.write');
   const useObjectStorage = isObjectStorageConfigured();
   const storageKey = `bookkeeping/${context.legalEntityId}/${input.businessUnitId}/${randomUUID()}/${safeFileName(input.fileName)}`;
+  const stagingKey = useObjectStorage ? `staging/${storageKey}` : null;
   const uploadUrl = useObjectStorage
-    ? await createUploadUrl({ storageKey, contentType: input.contentType, byteSize: input.byteSize })
+    ? await createUploadUrl({ storageKey: stagingKey!, contentType: input.contentType, byteSize: input.byteSize })
     : null;
 
   const client = await pool.connect();
@@ -143,6 +147,7 @@ export async function createBookkeepingAttachmentUploadIntent(userId: string, in
         JSON.stringify({
           uploadStatus: 'pending',
           storageProvider: useObjectStorage ? 'object_storage' : 'database',
+          ...(stagingKey ? { stagingKey } : {}),
         }),
         userId,
       ]
@@ -176,6 +181,7 @@ export async function createBookkeepingAttachmentUploadIntent(userId: string, in
         JSON.stringify({
           uploadStatus: 'pending',
           storageProvider: useObjectStorage ? 'object_storage' : 'database',
+          ...(stagingKey ? { stagingKey } : {}),
         }),
       ]
     );
@@ -225,92 +231,91 @@ export async function createBookkeepingAttachmentUploadIntent(userId: string, in
   }
 }
 
-export async function storeBookkeepingAttachmentContent(
-  userId: string,
-  businessUnitId: string,
-  attachmentId: string,
-  content: Buffer
-) {
-  const context = await assertBookkeepingBusinessUnit(userId, businessUnitId, 'bookkeeping.write');
-  const row = await loadAttachmentRow(businessUnitId, attachmentId);
+async function withAttachmentLock<T>(businessUnitId: string, attachmentId: string, action: (row: AttachmentRow, client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await action(await loadAttachmentRow(businessUnitId, attachmentId, client), client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+function assertAttachmentActive(row: AttachmentRow) {
   if (row.status !== 'active' || row.file_status !== 'active') {
     throw new HttpError(409, 'ATTACHMENT_ARCHIVED', 'Archived attachments cannot receive uploads.');
   }
-  if (row.file_metadata?.storageProvider !== 'database') {
-    throw new HttpError(409, 'ATTACHMENT_STORAGE_PROVIDER_MISMATCH', 'This attachment uses external object storage.');
-  }
-  if (content.length < 1 || content.length > 100 * 1024 * 1024) {
-    throw new HttpError(400, 'INVALID_ATTACHMENT_SIZE', 'Attachment files must be between 1 byte and 100 MB.');
-  }
-  const expectedSize = row.byte_size === null ? null : Number(row.byte_size);
-  if (expectedSize !== null && expectedSize !== content.length) {
-    throw new HttpError(400, 'ATTACHMENT_SIZE_MISMATCH', 'Uploaded attachment size does not match the prepared upload.');
-  }
+}
 
-  await pool.query(
-    `INSERT INTO bookkeeping_attachment_contents (file_id,content)
-     VALUES ($1,$2)
-     ON CONFLICT (file_id) DO UPDATE
-       SET content=EXCLUDED.content,updated_at=now()`,
-    [row.file_id, content]
+async function sealAttachment(client: PoolClient, row: AttachmentRow, checksum: string, userId: string, storageKey = row.storage_key) {
+  await client.query(
+    `UPDATE files SET storage_key=$2,checksum_sha256=$3,
+       metadata=(metadata-'stagingKey') || jsonb_build_object('uploadStatus','uploaded','sealedAt',now(),'sealedByUserId',$4::text)
+       WHERE id=$1`,
+    [row.file_id,storageKey,checksum,userId]
   );
-  await pool.query(
-    `UPDATE files
-     SET metadata=jsonb_set(metadata,'{uploadStatus}','"uploaded"'::jsonb,true)
-     WHERE id=$1 AND business_unit_id=$2`,
-    [row.file_id, businessUnitId]
+  await client.query(
+    `INSERT INTO audit_log(actor_user_id,legal_entity_id,business_unit_id,action,resource_type,resource_id,metadata)
+      VALUES($1,$2,$3,'bookkeeping.attachment.upload_completed','bookkeeping_attachment',$4,$5::jsonb)`,
+    [userId,row.legal_entity_id,row.business_unit_id,row.id,JSON.stringify({fileId:row.file_id,checksumSha256:checksum})]
   );
-  await writeAuditEvent({
-    actorUserId: userId,
-    legalEntityId: context.legalEntityId,
-    businessUnitId,
-    action: 'bookkeeping.attachment.content_stored',
-    resourceType: 'bookkeeping_attachment',
-    resourceId: attachmentId,
-    metadata: { fileId: row.file_id, byteSize: content.length },
+}
+
+export async function storeBookkeepingAttachmentContent(
+  userId: string, businessUnitId: string, attachmentId: string, content: Buffer
+) {
+  await assertBookkeepingBusinessUnit(userId, businessUnitId, 'bookkeeping.write');
+  return withAttachmentLock(businessUnitId,attachmentId,async(row,client)=>{
+    assertAttachmentActive(row);
+    if (row.file_metadata?.storageProvider !== 'database') {
+      throw new HttpError(409,'ATTACHMENT_STORAGE_PROVIDER_MISMATCH','This attachment uses external object storage.');
+    }
+    if (row.file_metadata?.uploadStatus === 'uploaded' || row.file_metadata?.sealedAt) {
+      throw new HttpError(409,'ATTACHMENT_IMMUTABLE','Upload a new attachment to correct this document.');
+    }
+    const checksum = verifiedDocumentChecksum(content, row.byte_size, row.checksum_sha256, 100*1024*1024);
+    // No upsert: existing content is never replaced, even if metadata is inconsistent.
+    const stored = await client.query(
+      'INSERT INTO bookkeeping_attachment_contents(file_id,content) VALUES($1,$2) ON CONFLICT(file_id) DO NOTHING RETURNING file_id',
+      [row.file_id,content]
+    );
+    if (!stored.rows[0]) throw new HttpError(409,'ATTACHMENT_IMMUTABLE','This document already has stored content.');
+    await sealAttachment(client,row,checksum,userId);
+    return {id:attachmentId,fileId:row.file_id,byteSize:content.length};
   });
-  return { id: attachmentId, fileId: row.file_id, byteSize: content.length };
 }
 
 export async function completeBookkeepingAttachment(userId: string, businessUnitId: string, attachmentId: string) {
-  const context = await assertBookkeepingBusinessUnit(userId, businessUnitId, 'bookkeeping.write');
-  const row = await loadAttachmentRow(businessUnitId, attachmentId);
-  if (row.status !== 'active' || row.file_status !== 'active') {
-    throw new HttpError(409, 'ATTACHMENT_ARCHIVED', 'Archived attachments cannot complete uploads.');
-  }
-
-  if (row.file_metadata?.storageProvider === 'database') {
-    const stored = await pool.query('SELECT 1 FROM bookkeeping_attachment_contents WHERE file_id=$1', [row.file_id]);
-    if (!stored.rows[0]) {
-      throw new HttpError(409, 'ATTACHMENT_UPLOAD_INCOMPLETE', 'The attachment file has not been uploaded yet.');
+  await assertBookkeepingBusinessUnit(userId,businessUnitId,'bookkeeping.write');
+  await withAttachmentLock(businessUnitId,attachmentId,async(row,client)=>{
+    assertAttachmentActive(row);
+    if (row.file_metadata?.uploadStatus === 'uploaded' && row.file_metadata?.sealedAt) return;
+    if (row.file_metadata?.storageProvider === 'database') {
+      const stored=await client.query<{content:Buffer}>('SELECT content FROM bookkeeping_attachment_contents WHERE file_id=$1',[row.file_id]);
+      if(!stored.rows[0])throw new HttpError(409,'ATTACHMENT_UPLOAD_INCOMPLETE','Upload the document before completing it.');
+      await sealAttachment(client,row,verifiedDocumentChecksum(stored.rows[0].content,row.byte_size,row.checksum_sha256,100*1024*1024),userId);
+    } else {
+      // Presigned PUT links target staging only. Snapshot the exact verified bytes to
+      // a fresh server-only key; replaying the staging URL cannot alter the final file.
+      const staging=typeof row.file_metadata?.stagingKey==='string'?row.file_metadata.stagingKey:row.storage_key;
+      if(!row.content_type)throw new HttpError(409,'ATTACHMENT_UPLOAD_INCOMPLETE','Document content type is missing.');
+      const {content,checksum}=await readVerifiedDocumentObject(staging,row.content_type,row.byte_size,row.checksum_sha256,100*1024*1024);
+      const finalKey=`bookkeeping/final/${row.legal_entity_id}/${businessUnitId}/${randomUUID()}/${safeFileName(row.file_name)}`;
+      await putBoundedObject(finalKey,row.content_type,content);
+      await sealAttachment(client,row,checksum,userId,finalKey);
     }
-  } else {
-    await pool.query(
-      `UPDATE files
-       SET metadata=jsonb_set(metadata,'{uploadStatus}','"uploaded"'::jsonb,true)
-       WHERE id=$1 AND business_unit_id=$2`,
-      [row.file_id, businessUnitId]
-    );
-  }
-
-  await writeAuditEvent({
-    actorUserId: userId,
-    legalEntityId: context.legalEntityId,
-    businessUnitId,
-    action: 'bookkeeping.attachment.upload_completed',
-    resourceType: 'bookkeeping_attachment',
-    resourceId: attachmentId,
-    metadata: { fileId: row.file_id },
   });
-  return getBookkeepingAttachment(userId, businessUnitId, attachmentId);
+  return getBookkeepingAttachment(userId,businessUnitId,attachmentId);
 }
 
 export async function getStoredBookkeepingAttachmentContent(userId: string, businessUnitId: string, attachmentId: string) {
   await assertBookkeepingBusinessUnit(userId, businessUnitId, 'bookkeeping.read');
   const row = await loadAttachmentRow(businessUnitId, attachmentId);
-  if (row.status !== 'active' || row.file_status !== 'active') {
-    throw new HttpError(409, 'ATTACHMENT_ARCHIVED', 'Archived attachments cannot be downloaded.');
-  }
   if (row.file_metadata?.storageProvider !== 'database') {
     throw new HttpError(409, 'ATTACHMENT_STORAGE_PROVIDER_MISMATCH', 'This attachment uses external object storage.');
   }
@@ -326,6 +331,7 @@ export async function getStoredBookkeepingAttachmentContent(userId: string, busi
   );
   const stored = result.rows[0];
   if (!stored) throw new HttpError(404, 'ATTACHMENT_FILE_NOT_FOUND', 'Stored attachment content was not found.');
+  verifiedDocumentChecksum(stored.content,row.byte_size,row.checksum_sha256,100*1024*1024);
   return {
     content: stored.content,
     fileName: stored.file_name,
@@ -337,9 +343,6 @@ export async function getStoredBookkeepingAttachmentContent(userId: string, busi
 export async function getBookkeepingAttachmentDownload(userId: string, businessUnitId: string, attachmentId: string) {
   const row = await loadAttachmentRow(businessUnitId, attachmentId);
   await assertBookkeepingBusinessUnit(userId, businessUnitId, 'bookkeeping.read');
-  if (row.status !== 'active' || row.file_status !== 'active') {
-    throw new HttpError(409, 'ATTACHMENT_ARCHIVED', 'Archived attachments cannot be downloaded.');
-  }
   if (row.file_metadata?.uploadStatus !== 'uploaded') {
     throw new HttpError(409, 'ATTACHMENT_UPLOAD_INCOMPLETE', 'The attachment upload has not been completed.');
   }
@@ -363,52 +366,21 @@ export async function getBookkeepingAttachmentDownload(userId: string, businessU
 }
 
 export async function archiveBookkeepingAttachment(userId: string, businessUnitId: string, attachmentId: string) {
-  const context = await assertBookkeepingBusinessUnit(userId, businessUnitId, 'bookkeeping.write');
-  const current = await loadAttachmentRow(businessUnitId, attachmentId);
-  if (current.status === 'archived') return { id: attachmentId, status: 'archived' as const };
-
-  await pool.query(
-    `UPDATE bookkeeping_attachments
-     SET status='archived',archived_at=now(),archived_by_user_id=$3
-     WHERE id=$1 AND business_unit_id=$2`,
-    [attachmentId, businessUnitId, userId]
-  );
-  await pool.query(`UPDATE files SET status='archived' WHERE id=$1`, [current.file_id]);
-  await writeAuditEvent({
-    actorUserId: userId,
-    legalEntityId: context.legalEntityId,
-    businessUnitId,
-    action: 'bookkeeping.attachment.archived',
-    resourceType: 'bookkeeping_attachment',
-    resourceId: attachmentId,
-    metadata: { fileId: current.file_id },
+  await assertBookkeepingBusinessUnit(userId,businessUnitId,'bookkeeping.write');
+  return withAttachmentLock(businessUnitId,attachmentId,async(current,client)=>{
+    if(current.status!=='archived'){
+      await client.query("UPDATE bookkeeping_attachments SET status='archived',archived_at=now(),archived_by_user_id=$3 WHERE id=$1 AND business_unit_id=$2",[attachmentId,businessUnitId,userId]);
+      await client.query("UPDATE files SET status='archived' WHERE id=$1",[current.file_id]);
+      await client.query(`INSERT INTO audit_log(actor_user_id,legal_entity_id,business_unit_id,action,resource_type,resource_id,metadata)
+        VALUES($1,$2,$3,'bookkeeping.attachment.archived','bookkeeping_attachment',$4,$5::jsonb)`,
+        [userId,current.legal_entity_id,businessUnitId,attachmentId,JSON.stringify({fileId:current.file_id})]);
+    }
+    return {id:attachmentId,status:'archived' as const};
   });
-  return { id: attachmentId, status: 'archived' as const };
 }
 
 export async function deleteBookkeepingAttachment(userId: string, businessUnitId: string, attachmentId: string) {
-  const context = await assertBookkeepingBusinessUnit(userId, businessUnitId, 'bookkeeping.write');
-  const current = await loadAttachmentRow(businessUnitId, attachmentId);
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query('DELETE FROM bookkeeping_attachments WHERE id=$1 AND business_unit_id=$2', [attachmentId, businessUnitId]);
-    await client.query('DELETE FROM files WHERE id=$1 AND business_unit_id=$2', [current.file_id, businessUnitId]);
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
-  await writeAuditEvent({
-    actorUserId: userId,
-    legalEntityId: context.legalEntityId,
-    businessUnitId,
-    action: 'bookkeeping.attachment.deleted',
-    resourceType: 'bookkeeping_attachment',
-    resourceId: attachmentId,
-    metadata: { fileId: current.file_id, fileName: current.file_name },
-  });
-  return { id: attachmentId, deleted: true as const };
+  // Preserve the existing DELETE client contract but archive evidence instead.
+  await archiveBookkeepingAttachment(userId,businessUnitId,attachmentId);
+  return {id:attachmentId,deleted:true as const,archived:true as const};
 }

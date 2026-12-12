@@ -1,3 +1,4 @@
+import { verifiedDocumentChecksum } from '../bookkeeping/document-integrity.js';
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import { pool } from '../../db/pool.js';
@@ -9,7 +10,7 @@ import {
   createDownloadUrl,
   createUploadUrl,
   isObjectStorageConfigured,
-  readBoundedObject,putBoundedObject,verifyUploadedObject,
+  readBoundedObject,putBoundedObject,verifyUploadedObject,readVerifiedDocumentObject,
 } from '../bookkeeping/object-storage.service.js';
 import {
   createFormSchema,
@@ -44,6 +45,7 @@ type FormFileRow = {
   file_name: string | null;
   content_type: string | null;
   byte_size: string | null;
+  checksum_sha256: string | null;
   file_status: 'active' | 'archived' | null;
   file_metadata: Record<string, unknown> | null;
 };
@@ -72,7 +74,7 @@ function mapForm(row: FormRow) {
 
 async function validateFile(businessUnitId: string, fileId: string | null | undefined) {
   if (!fileId) return;
-  const result = await pool.query('SELECT 1 FROM files WHERE id = $1 AND business_unit_id = $2', [fileId, businessUnitId]);
+  const result = await pool.query('SELECT 1 FROM files WHERE id = $1 AND business_unit_id = $2 AND NOT EXISTS (SELECT 1 FROM bookkeeping_attachments ba WHERE ba.file_id=files.id)', [fileId, businessUnitId]);
   if (!result.rows[0]) throw new HttpError(400, 'INVALID_FILE', 'The selected file does not belong to this business unit.');
 }
 
@@ -83,11 +85,11 @@ function safeFileName(name: string) {
 async function getFormFile(businessUnitId: string, formId: string) {
   const result = await pool.query<FormFileRow>(
     `SELECT f.id AS form_id, f.status AS form_status, f.file_id,
-            fi.storage_key, fi.file_name, fi.content_type, fi.byte_size::text,
+            fi.storage_key, fi.file_name, fi.content_type, fi.byte_size::text, fi.checksum_sha256,
             fi.status AS file_status, fi.metadata AS file_metadata
      FROM forms f
      LEFT JOIN files fi ON fi.id = f.file_id
-     WHERE f.id = $1 AND f.business_unit_id = $2`,
+     WHERE f.id = $1 AND f.business_unit_id = $2 AND NOT EXISTS (SELECT 1 FROM bookkeeping_attachments ba WHERE ba.file_id=f.file_id)`,
     [formId, businessUnitId]
   );
   const row = result.rows[0];
@@ -254,11 +256,12 @@ export async function storeFormContent(
     throw new HttpError(400, 'FORM_FILE_SIZE_MISMATCH', 'Uploaded file size does not match the prepared form upload.');
   }
 
+  const checksum = verifiedDocumentChecksum(content,formFile.byte_size,formFile.checksum_sha256,25*1024*1024);
   if(mobileProxy && formFile.file_metadata?.storageProvider==='object_storage'){
     if(!formFile.storage_key||!formFile.content_type)throw new HttpError(409,'FORM_FILE_REQUIRED','Storage metadata unavailable.');
     await putBoundedObject(formFile.storage_key,formFile.content_type,content);
     await verifyUploadedObject(formFile.storage_key,formFile.content_type,content.length);
-    await pool.query("UPDATE files SET metadata=jsonb_set(metadata,'{uploadStatus}','\"uploaded\"'::jsonb,true) WHERE id=$1 AND business_unit_id=$2",[formFile.file_id,businessUnitId]);
+    await pool.query("UPDATE files SET metadata=jsonb_set(metadata,'{uploadStatus}','\"uploaded\"'::jsonb,true),checksum_sha256=$3 WHERE id=$1 AND business_unit_id=$2",[formFile.file_id,businessUnitId,checksum]);
     await writeAuditEvent({actorUserId:userId,businessUnitId,action:'form.file_stored',resourceType:'form',resourceId:formId,metadata:{fileId:formFile.file_id,byteSize:content.length,storageProvider:'object_storage'}});
     return {id:formId,fileId:formFile.file_id,byteSize:content.length};
   }
@@ -271,9 +274,9 @@ export async function storeFormContent(
 
   await pool.query(
     `UPDATE files
-     SET metadata=jsonb_set(metadata,'{uploadStatus}','"uploaded"'::jsonb,true)
+     SET metadata=jsonb_set(metadata,'{uploadStatus}','"uploaded"'::jsonb,true),checksum_sha256=$3
      WHERE id=$1 AND business_unit_id=$2`,
-    [formFile.file_id, businessUnitId]
+    [formFile.file_id, businessUnitId,checksum]
   );
 
   await writeAuditEvent({
@@ -299,17 +302,16 @@ export async function completeFormUpload(userId: string, businessUnitId: string,
   }
 
   if (formFile.file_metadata?.storageProvider === 'database') {
-    const contentResult = await pool.query('SELECT 1 FROM form_file_contents WHERE file_id=$1', [formFile.file_id]);
+    const contentResult = await pool.query<{content:Buffer}>('SELECT content FROM form_file_contents WHERE file_id=$1', [formFile.file_id]);
     if (!contentResult.rows[0]) {
       throw new HttpError(409, 'FORM_UPLOAD_INCOMPLETE', 'The form file has not been uploaded yet.');
     }
+    const checksum=verifiedDocumentChecksum(contentResult.rows[0].content,formFile.byte_size,formFile.checksum_sha256,25*1024*1024);
+    await pool.query("UPDATE files SET checksum_sha256=$2,metadata=jsonb_set(metadata,'{uploadStatus}','\"uploaded\"'::jsonb,true) WHERE id=$1",[formFile.file_id,checksum]);
   } else {
-    await pool.query(
-      `UPDATE files
-       SET metadata=jsonb_set(metadata,'{uploadStatus}','"uploaded"'::jsonb,true)
-       WHERE id=$1 AND business_unit_id=$2`,
-      [formFile.file_id, businessUnitId]
-    );
+    if(!formFile.storage_key||!formFile.content_type)throw new HttpError(409,'FORM_UPLOAD_INCOMPLETE','Storage metadata is unavailable.');
+    const {checksum}=await readVerifiedDocumentObject(formFile.storage_key,formFile.content_type,formFile.byte_size,formFile.checksum_sha256,25*1024*1024);
+    await pool.query("UPDATE files SET checksum_sha256=$2,metadata=jsonb_set(metadata,'{uploadStatus}','\"uploaded\"'::jsonb,true) WHERE id=$1",[formFile.file_id,checksum]);
   }
 
   await writeAuditEvent({

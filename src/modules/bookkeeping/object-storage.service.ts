@@ -1,3 +1,4 @@
+import { verifiedDocumentChecksum } from './document-integrity.js';
 import {
   GetObjectCommand,
   HeadObjectCommand,
@@ -112,4 +113,17 @@ export async function readBoundedObject(storageKey:string,maxBytes:number):Promi
 export async function putBoundedObject(storageKey:string,contentType:string,content:Buffer){
  const config=requireStorageConfig();
  await storageClient().send(new PutObjectCommand({Bucket:config.bucket,Key:storageKey,ContentType:contentType,ContentLength:content.length,Body:content}));
+}
+
+export async function readVerifiedDocumentObject(storageKey:string,contentType:string,expectedSize:string|number|null,expectedChecksum:string|null,maxBytes:number){
+  const config=requireStorageConfig();
+  const result=await storageClient().send(new GetObjectCommand({Bucket:config.bucket,Key:storageKey}));
+  if(!result.Body||result.ContentType!==contentType)throw new HttpError(409,'DOCUMENT_UPLOAD_MISMATCH','Uploaded document content type does not match the upload intent.');
+  const chunks:Buffer[]=[];let size=0;
+  for await(const chunk of result.Body as AsyncIterable<Uint8Array>){
+    size+=chunk.length;if(size>maxBytes)throw new HttpError(413,'OBJECT_TOO_LARGE','Document exceeds size limit.');
+    chunks.push(Buffer.from(chunk));
+  }
+  const content=Buffer.concat(chunks);
+  return {content,checksum:verifiedDocumentChecksum(content,expectedSize,expectedChecksum,maxBytes)};
 }

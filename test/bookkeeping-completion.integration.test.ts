@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {createBookkeepingAttachmentUploadIntent,storeBookkeepingAttachmentContent,completeBookkeepingAttachment,getStoredBookkeepingAttachmentContent,deleteBookkeepingAttachment} from '../src/modules/bookkeeping/attachment.service.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
@@ -179,4 +181,26 @@ test('bookkeeping audit is scoped/filterable and All Businesses cannot be a tran
   assert.ok(audit.data.length>0);
   assert.ok(audit.data.every((event)=>event.action.startsWith('bookkeeping.')));
   assert.throws(()=>createTransactionSchema.parse({type:'expense',transactionDate:'2026-09-08',description:'No scope',amountCents:100}),/businessUnitId/);
+});
+
+test('financial evidence is checksum verified, write-once, and deletion archives it',async()=>{
+  const journal=await createBookkeepingTransaction(ids.user,createTransactionSchema.parse({
+    type:'manual',businessUnitId:ids.unitA,transactionDate:'2026-09-08',description:'Evidence test',entryNumber:'COMP-EVIDENCE-1',post:true,
+    lines:[{accountId:ids.cashA,debitCents:100,creditCents:0},{accountId:ids.revenueA,debitCents:0,creditCents:100}]
+  }));
+  const journalId=journal.journal?.id;assert.ok(journalId);
+  const bytes=Buffer.from('original evidence');
+  const checksum=createHash('sha256').update(bytes).digest('hex');
+  const intent=await createBookkeepingAttachmentUploadIntent(ids.user,{
+    businessUnitId:ids.unitA,targetType:'journal',targetId:journalId,category:'receipt',fileName:'receipt.txt',contentType:'text/plain',byteSize:bytes.length,checksumSha256:checksum
+  });
+  const id=intent.attachment.id;
+  await assert.rejects(completeBookkeepingAttachment(ids.user,ids.unitA,id),/upload the document/i);
+  await assert.rejects(storeBookkeepingAttachmentContent(ids.user,ids.unitA,id,Buffer.alloc(bytes.length)),/checksum/i);
+  const results=await Promise.allSettled([storeBookkeepingAttachmentContent(ids.user,ids.unitA,id,bytes),storeBookkeepingAttachmentContent(ids.user,ids.unitA,id,bytes)]);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal((await completeBookkeepingAttachment(ids.user,ids.unitA,id)).checksumSha256,checksum);
+  await assert.rejects(storeBookkeepingAttachmentContent(ids.user,ids.unitA,id,bytes),/new attachment/i);
+  assert.equal((await deleteBookkeepingAttachment(ids.user,ids.unitA,id)).archived,true);
+  assert.deepEqual((await getStoredBookkeepingAttachmentContent(ids.user,ids.unitA,id)).content,bytes);
 });
