@@ -16,3 +16,6 @@ Explicit scoped routes for employee invitations, shift offers, crew routes, time
 
 ## Release candidate
 Adds explicit reporting, website, identity, customer portal, document and payroll recording routes. No generic proxy, external transfers or automated tax filing. The existing services enforce access, state and evidence requirements. Production remains opt-in and requires stable signing and acceptance tests.
+
+## Signed update channel
+Separate Admin-only update tables, route, RSA public key and publication token. The manifest identifies the Admin app, exact native runtime and monotonic sequence. Public bundle endpoints contain only application code, never administrative records. Keep private signing credentials off the backend. Provision ADMIN_MOBILE_UPDATE_PUBLIC_KEY (DER SPKI base64) and ADMIN_MOBILE_UPDATE_PUBLISH_TOKEN separately from Scout; unconfigured channels cannot publish.

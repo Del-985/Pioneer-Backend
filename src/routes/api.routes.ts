@@ -36,7 +36,10 @@ import { scoutRouter } from '../modules/scout/scout.routes.js';
 
 import { adminMobileRouter } from '../modules/admin-mobile/admin-mobile.routes.js';
 
+import { adminMobileUpdateRouter } from '../modules/admin-mobile/admin-mobile-update.routes.js';
+
 export const apiRouter = Router();
+apiRouter.use('/admin-mobile-updates', adminMobileUpdateRouter);
 apiRouter.use('/admin-mobile', adminMobileRouter);
 
 apiRouter.use('/health', healthRouter);
