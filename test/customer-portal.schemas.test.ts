@@ -28,6 +28,7 @@ test('customer registration enforces portal identity requirements', () => {
     phone: '4195550100',
     password: 'long-enough-password',
     siteKey: 'pioneer-outdoor-services',
+    verificationCode: '0123456789abcdef0123456789abcdef',
   });
   assert.equal(parsed.siteKey, 'pioneer-outdoor-services');
   assert.throws(() => customerRegisterSchema.parse({
@@ -36,6 +37,7 @@ test('customer registration enforces portal identity requirements', () => {
     phone: '4195550100',
     password: 'short',
     siteKey: 'pioneer-outdoor-services',
+    verificationCode: '0123456789abcdef0123456789abcdef',
   }));
 });
 

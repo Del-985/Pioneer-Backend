@@ -142,7 +142,7 @@ export async function requestCustomerRegistrationCode(input: {email:string;siteK
   } catch(error){await client.query('ROLLBACK');throw error;} finally{client.release();}
   try {
     const transporter=nodemailer.createTransport({host:env.SMTP_HOST,port:env.SMTP_PORT,secure:env.SMTP_SECURE,requireTLS:!env.SMTP_SECURE,connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000,...(env.SMTP_USER?{auth:{user:env.SMTP_USER,pass:env.SMTP_PASSWORD}}:{})});
-    await transporter.sendMail({from:env.SMTP_FROM,to:email,subject:'Pioneer customer registration code',text:'Your one-time registration code is '+token+'\nIt expires in 20 minutes. If you did not request this, ignore this message.'});
+    await transporter.sendMail({from:env.SMTP_FROM,to:{address:email,name:''},subject:'Pioneer customer registration code',text:'Your one-time registration code is '+token+'\nIt expires in 20 minutes. If you did not request this, ignore this message.'});
   } catch {
     await pool.query('DELETE FROM customer_registration_codes WHERE site_id=$1 AND email=$2 AND token_hash=$3',[site!.id,email,digest]);
     throw new HttpError(503,'REGISTRATION_EMAIL_UNAVAILABLE','Unable to send the verification email. Please retry later.');

@@ -87,7 +87,7 @@ bookkeepingAttachmentRouter.get('/attachments/:attachmentId', async (req, res) =
 bookkeepingAttachmentRouter.post(
   '/attachments/:attachmentId/content',
   uploadLimiter, boundUpload,
-  express.raw({ type: 'application/octet-stream', limit: env.BOOKKEEPING_UPLOAD_MAX_BYTES }),
+  express.raw({ type: 'application/octet-stream', inflate: false, limit: env.BOOKKEEPING_UPLOAD_MAX_BYTES }),
   async (req, res) => {
     const businessUnitId = queryBusinessUnitId(req.query);
     if (!Buffer.isBuffer(req.body)) {
