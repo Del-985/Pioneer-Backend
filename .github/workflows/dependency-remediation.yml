@@ -1,0 +1,32 @@
+name: Isolated dependency remediation
+on:
+  push:
+    branches: ['security/dependency-remediation-2026-12-12']
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Resolve patched packages without install scripts
+        run: |
+          npm install --package-lock-only --ignore-scripts --save-exact zod@4.6.7
+          npm audit fix --package-lock-only --ignore-scripts
+      - name: Record resolved lockfile on isolated branch
+        if: always()
+        run: |
+          git config user.name 'pioneer-security-ci'
+          git config user.email 'security-ci@users.noreply.github.com'
+          git add package.json package-lock.json
+          if ! git diff --cached --quiet; then git commit -m 'Resolve patched backend dependency lockfile'; git push origin HEAD:refs/heads/security/dependency-remediation-2026-12-12; fi
+      - run: npm ci --ignore-scripts
+      - name: TypeScript compatibility
+        run: npm run typecheck
+      - name: Verify audit
+        if: always()
+        run: npm audit --omit=dev --audit-level=moderate
