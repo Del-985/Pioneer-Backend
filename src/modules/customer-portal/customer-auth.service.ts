@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
+import nodemailer from 'nodemailer';
 import type { PoolClient } from 'pg';
 import type { z } from 'zod';
 import { env } from '../../config/env.js';
 import { pool } from '../../db/pool.js';
 import { HttpError } from '../../lib/http-error.js';
-import { hashPassword, verifyPassword } from '../auth/password.js';
+import { hashPassword, verifyPassword, passwordNeedsRehash } from '../auth/password.js';
 import type { customerLoginSchema, customerRegisterSchema } from './customer-portal.schemas.js';
 
 type RegisterInput = z.infer<typeof customerRegisterSchema>;
@@ -119,6 +120,34 @@ async function insertSession(
   return { token, expiresAt, sessionId: session.id };
 }
 
+export async function requestCustomerRegistrationCode(input: {email:string;siteKey:string}) {
+  if (!env.SMTP_HOST || !env.SMTP_FROM) throw new HttpError(503,'REGISTRATION_EMAIL_UNAVAILABLE','Email verification is temporarily unavailable. Please contact Pioneer.');
+  const email=normalizedEmail(input.email);
+  const client=await pool.connect();
+  let site: SiteRow;
+  const token=randomBytes(16).toString('hex');
+  const digest=hashSessionToken(token);
+  try {
+    await client.query('BEGIN');
+    site=await resolveBusinessSite(input.siteKey,client);
+    await client.query("DELETE FROM customer_registration_codes WHERE expires_at <= now()");
+    const inserted=await client.query(
+      `INSERT INTO customer_registration_codes (site_id,email,token_hash,expires_at)
+       VALUES ($1,$2,$3,now()+interval '20 minutes')
+       ON CONFLICT(site_id,email) DO UPDATE SET token_hash=EXCLUDED.token_hash,expires_at=EXCLUDED.expires_at,created_at=now()
+       WHERE customer_registration_codes.created_at < now()-interval '2 minutes' RETURNING email`,
+      [site.id,email,digest]);
+    if(!inserted.rowCount) throw new HttpError(429,'REGISTRATION_COOLDOWN','Please wait two minutes before requesting another code.');
+    await client.query('COMMIT');
+  } catch(error){await client.query('ROLLBACK');throw error;} finally{client.release();}
+  try {
+    const transporter=nodemailer.createTransport({host:env.SMTP_HOST,port:env.SMTP_PORT,secure:env.SMTP_SECURE,requireTLS:!env.SMTP_SECURE,connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000,...(env.SMTP_USER?{auth:{user:env.SMTP_USER,pass:env.SMTP_PASSWORD}}:{})});
+    await transporter.sendMail({from:env.SMTP_FROM,to:email,subject:'Pioneer customer registration code',text:'Your one-time registration code is '+token+'\nIt expires in 20 minutes. If you did not request this, ignore this message.'});
+  } catch {
+    await pool.query('DELETE FROM customer_registration_codes WHERE site_id=$1 AND email=$2 AND token_hash=$3',[site!.id,email,digest]);
+    throw new HttpError(503,'REGISTRATION_EMAIL_UNAVAILABLE','Unable to send the verification email. Please retry later.');
+  }
+}
 export async function registerCustomerAccount(input: RegisterInput, metadata: RequestMetadata) {
   const email = normalizedEmail(input.email);
   const passwordHash = await hashPassword(input.password);
@@ -127,6 +156,8 @@ export async function registerCustomerAccount(input: RegisterInput, metadata: Re
   try {
     await client.query('BEGIN');
     const site = await resolveBusinessSite(input.siteKey, client);
+    const proof = await client.query('DELETE FROM customer_registration_codes WHERE site_id=$1 AND email=$2 AND token_hash=$3 AND expires_at>now() RETURNING email',[site.id,email,hashSessionToken(input.verificationCode.toLowerCase())]);
+    if (!proof.rowCount) throw new HttpError(400,'REGISTRATION_CODE_INVALID','Request a valid email verification code before registering.');
 
     const duplicate = await client.query<{ id: string }>(
       `SELECT id
@@ -229,9 +260,13 @@ export async function loginCustomerAccount(input: LoginInput, metadata: RequestM
     throw invalidCredentials();
   }
 
+  const upgradedHash=passwordNeedsRehash(account.password_hash)?await hashPassword(input.password):null;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const locked=await client.query<{status:string;password_hash:string}>('SELECT status,password_hash FROM customer_portal_accounts WHERE id=$1 FOR UPDATE',[account.id]);
+    if(locked.rows[0]?.status!=='active'||locked.rows[0]?.password_hash!==account.password_hash)throw invalidCredentials();
+    if(upgradedHash)await client.query('UPDATE customer_portal_accounts SET password_hash=$2 WHERE id=$1',[account.id,upgradedHash]);
     const session = await insertSession(client, account.id, metadata);
     await client.query('COMMIT');
 

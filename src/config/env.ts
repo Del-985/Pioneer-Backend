@@ -6,7 +6,10 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().positive().max(65535).default(3000),
   DATABASE_URL: z.string().min(1),
   DATABASE_SSL: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
-  CORS_ORIGINS: z.string().default('http://localhost:5173'),
+  CORS_ORIGINS: z.string().default(''),
+  BOOKKEEPING_UPLOAD_MAX_BYTES: z.coerce.number().int().min(1024).max(25 * 1024 * 1024).default(15 * 1024 * 1024),
+  BOOKKEEPING_UPLOAD_QUOTA_BYTES: z.coerce.number().int().min(1024 * 1024).max(Number.MAX_SAFE_INTEGER).default(5 * 1024 * 1024 * 1024),
+  SCRYPT_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(168),
   SESSION_COOKIE_NAME: z.string().trim().min(1).max(100).default('pioneer_session'),
@@ -75,13 +78,21 @@ const builtInCorsOrigins = [
   'https://customer.pioneeroutdoorservices.com',
   'https://employee.pioneeroutdoorservices.com',
   'https://customers.pioneeroutdoorservices.com',
-  'https://del-985.github.io',
+  'https://admin.pioneerlegacyworks.com',
+  'https://books.pioneerlegacyworks.com',
+  'https://customers.pioneerlegacyworks.com',
+  'https://employees.pioneerlegacyworks.com',
 ];
 
 export const env = {
   ...parsed.data,
   corsOrigins: Array.from(new Set([
-    ...parsed.data.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean),
+    ...parsed.data.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter((origin) => {
+      if (!origin) return false;
+      if (parsed.data.NODE_ENV !== 'production') return true;
+      try { const url = new URL(origin); return url.protocol === 'https:' && url.origin === origin && !['localhost', '127.0.0.1', 'del-985.github.io'].includes(url.hostname); } catch { return false; }
+    }),
+    ...(parsed.data.NODE_ENV === 'production' ? [] : ['http://localhost:5173']),
     ...builtInCorsOrigins,
   ])),
 };

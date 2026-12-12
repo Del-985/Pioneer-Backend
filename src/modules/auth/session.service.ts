@@ -86,6 +86,7 @@ export async function revokeOtherSessions(
 
 export async function cleanupSessions(): Promise<{ sessions: number; resetTokens: number; rateLimits: number }> {
   await pool.query(`UPDATE notification_outbox SET payload=payload-'resetToken'-'sealedResetToken', status=CASE WHEN status IN ('pending','failed','processing') THEN 'cancelled' ELSE status END WHERE template_key='password_reset' AND (payload ? 'resetToken' OR payload ? 'sealedResetToken') AND created_at <= now()-interval '30 minutes'`);
+  await pool.query('DELETE FROM customer_registration_codes WHERE expires_at<=now()');
   const [sessions, resetTokens, rateLimits] = await Promise.all([
     pool.query(`DELETE FROM user_sessions WHERE expires_at < now() - interval '30 days' OR revoked_at < now() - interval '30 days'`),
     pool.query(`DELETE FROM password_reset_tokens WHERE expires_at < now() - interval '7 days' OR consumed_at < now() - interval '7 days'`),

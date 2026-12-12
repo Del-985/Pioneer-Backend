@@ -15,7 +15,9 @@ function isQuarterHour(date: Date) {
     && date.getUTCMilliseconds() === 0;
 }
 
+export const customerRegistrationCodeSchema = z.object({email:z.string().trim().email().max(320),siteKey:z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)});
 export const customerRegisterSchema = z.object({
+  verificationCode: z.string().trim().regex(/^[a-fA-F0-9]{32}$/),
   displayName: z.string().trim().min(1).max(160),
   email: z.string().trim().email().max(320),
   phone: z.string().trim().min(7).max(50),

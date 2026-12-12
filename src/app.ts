@@ -21,6 +21,9 @@ app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
 app.use(helmet());
+// API responses can contain personal or financial records, even errors and signed download URLs.
+// Website assets and native APK distribution are hosted outside this API.
+app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); res.setHeader('Pragma', 'no-cache'); next(); });
 app.use(createHttpLogger({ logger }));
 app.use(cors({
   credentials: true,

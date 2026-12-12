@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { env } from '../../config/env.js';
 import { pool } from '../../db/pool.js';
 import { HttpError } from '../../lib/http-error.js';
-import { hashPassword, verifyPassword } from './password.js';
+import { hashPassword, verifyPassword, passwordNeedsRehash } from './password.js';
 
 type UserRow = {
   id: string;
@@ -74,6 +74,7 @@ export async function createSession(
     throw invalidCredentials();
   }
 
+  const upgradedHash = passwordNeedsRehash(user.password_hash) ? await hashPassword(password) : null;
   const token = randomBytes(32).toString('base64url');
   const tokenHash = hashSessionToken(token);
   const expiresAt = new Date(Date.now() + Math.max(1, Math.min(ttlHours, env.SESSION_TTL_HOURS)) * 60 * 60 * 1000);
@@ -81,6 +82,9 @@ export async function createSession(
 
   try {
     await client.query('BEGIN');
+    const locked = await client.query<UserRow>('SELECT id,email,display_name,password_hash,status FROM users WHERE id=$1 FOR UPDATE',[user.id]);
+    if (locked.rows[0]?.status !== 'active' || locked.rows[0]?.password_hash !== user.password_hash) throw invalidCredentials();
+    if (upgradedHash) await client.query('UPDATE users SET password_hash=$2,updated_at=now() WHERE id=$1',[user.id,upgradedHash]);
 
     const sessionResult = await client.query<{ id: string }>(
       `INSERT INTO user_sessions (

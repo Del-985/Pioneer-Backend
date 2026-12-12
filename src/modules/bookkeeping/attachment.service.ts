@@ -1,3 +1,4 @@
+import { env } from '../../config/env.js';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { verifiedDocumentChecksum } from './document-integrity.js';
@@ -120,6 +121,7 @@ function safeFileName(name: string) {
 }
 
 export async function createBookkeepingAttachmentUploadIntent(userId: string, input: CreateInput) {
+  if(input.byteSize<=0||input.byteSize>env.BOOKKEEPING_UPLOAD_MAX_BYTES)throw new HttpError(413,'UPLOAD_TOO_LARGE','Attachment exceeds the permitted size.');
   const context = await assertBookkeepingBusinessUnit(userId, input.businessUnitId, 'bookkeeping.write');
   const useObjectStorage = isObjectStorageConfigured();
   const storageKey = `bookkeeping/${context.legalEntityId}/${input.businessUnitId}/${randomUUID()}/${safeFileName(input.fileName)}`;
@@ -131,6 +133,9 @@ export async function createBookkeepingAttachmentUploadIntent(userId: string, in
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await client.query('SELECT id FROM business_units WHERE id=$1 FOR UPDATE',[input.businessUnitId]);
+    const usage=await client.query<{used:string}>("SELECT COALESCE(SUM(byte_size),0)::text AS used FROM files WHERE business_unit_id=$1 AND category='bookkeeping_attachment' AND (metadata->>'uploadStatus'='uploaded' OR created_at>now()-interval '1 day')",[input.businessUnitId]);
+    if(Number(usage.rows[0]?.used||0)+input.byteSize>env.BOOKKEEPING_UPLOAD_QUOTA_BYTES)throw new HttpError(413,'UPLOAD_QUOTA_EXCEEDED','Attachment storage quota exceeded. Contact your administrator.');
     const fileResult = await client.query<{ id: string }>(
       `INSERT INTO files (
          business_unit_id,storage_key,file_name,content_type,byte_size,checksum_sha256,
@@ -278,7 +283,7 @@ export async function storeBookkeepingAttachmentContent(
     if (row.file_metadata?.uploadStatus === 'uploaded' || row.file_metadata?.sealedAt) {
       throw new HttpError(409,'ATTACHMENT_IMMUTABLE','Upload a new attachment to correct this document.');
     }
-    const checksum = verifiedDocumentChecksum(content, row.byte_size, row.checksum_sha256, 100*1024*1024);
+    const checksum = verifiedDocumentChecksum(content, row.byte_size, row.checksum_sha256, env.BOOKKEEPING_UPLOAD_MAX_BYTES);
     // No upsert: existing content is never replaced, even if metadata is inconsistent.
     const stored = await client.query(
       'INSERT INTO bookkeeping_attachment_contents(file_id,content) VALUES($1,$2) ON CONFLICT(file_id) DO NOTHING RETURNING file_id',
@@ -304,7 +309,7 @@ export async function completeBookkeepingAttachment(userId: string, businessUnit
       // a fresh server-only key; replaying the staging URL cannot alter the final file.
       const staging=typeof row.file_metadata?.stagingKey==='string'?row.file_metadata.stagingKey:row.storage_key;
       if(!row.content_type)throw new HttpError(409,'ATTACHMENT_UPLOAD_INCOMPLETE','Document content type is missing.');
-      const {content,checksum}=await readVerifiedDocumentObject(staging,row.content_type,row.byte_size,row.checksum_sha256,100*1024*1024);
+      const {content,checksum}=await readVerifiedDocumentObject(staging,row.content_type,row.byte_size,row.checksum_sha256,env.BOOKKEEPING_UPLOAD_MAX_BYTES);
       const finalKey=`bookkeeping/final/${row.legal_entity_id}/${businessUnitId}/${randomUUID()}/${safeFileName(row.file_name)}`;
       await putBoundedObject(finalKey,row.content_type,content);
       await sealAttachment(client,row,checksum,userId,finalKey);

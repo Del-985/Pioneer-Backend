@@ -4,10 +4,11 @@ import { rateLimit } from 'express-rate-limit';
 import { env } from '../../config/env.js';
 import { PostgresRateLimitStore } from '../../lib/postgres-rate-limit-store.js';
 import { requireCustomerAuth } from './customer-portal.middleware.js';
-import { customerLoginSchema, customerRegisterSchema } from './customer-portal.schemas.js';
+import { customerLoginSchema, customerRegisterSchema, customerRegistrationCodeSchema } from './customer-portal.schemas.js';
 import {
   loginCustomerAccount,
   registerCustomerAccount,
+  requestCustomerRegistrationCode,
   revokeCustomerSession,
 } from './customer-auth.service.js';
 
@@ -48,7 +49,13 @@ function requestMetadata(req: Request) {
   };
 }
 
-customerAuthRouter.post('/register', authRateLimiter, async (req, res) => {
+const registrationLimiter=rateLimit({windowMs:60*60*1000,limit:8,standardHeaders:'draft-8',legacyHeaders:false,store:new PostgresRateLimitStore('customer-registration')});
+const emailCodeLimiter=rateLimit({windowMs:60*60*1000,limit:4,standardHeaders:'draft-8',legacyHeaders:false,store:new PostgresRateLimitStore('customer-registration-email')});
+customerAuthRouter.post('/register/code',emailCodeLimiter,async(req,res)=>{
+  await requestCustomerRegistrationCode(customerRegistrationCodeSchema.parse(req.body));
+  res.status(202).json({data:{sent:true}});
+});
+customerAuthRouter.post('/register', registrationLimiter, async (req, res) => {
   const input = customerRegisterSchema.parse(req.body);
   const session = await registerCustomerAccount(input, requestMetadata(req));
   res.cookie(env.CUSTOMER_SESSION_COOKIE_NAME, session.token, cookieOptions(session.expiresAt));

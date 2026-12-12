@@ -2,6 +2,9 @@ import express, { Router } from 'express';
 import { z } from 'zod';
 import { HttpError } from '../../lib/http-error.js';
 import { requireRouteParam } from '../../lib/route-param.js';
+import { rateLimit } from 'express-rate-limit';
+import { env } from '../../config/env.js';
+import { PostgresRateLimitStore } from '../../lib/postgres-rate-limit-store.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { getJournal } from './admin-bookkeeping.service.js';
 import {
@@ -24,6 +27,16 @@ import { getBookkeepingTransaction, parseBookkeepingTransactionId } from './tran
 
 export const bookkeepingAttachmentRouter = Router();
 bookkeepingAttachmentRouter.use(requireAuth);
+const uploadLimiter=rateLimit({windowMs:15*60*1000,limit:30,keyGenerator:req=>req.auth!.userId,standardHeaders:'draft-8',legacyHeaders:false,store:new PostgresRateLimitStore('bookkeeping-upload')});
+let activeUploads=0;
+const boundUpload: express.RequestHandler=(req,res,next)=>{
+ if(activeUploads>=2){next(new HttpError(503,'UPLOAD_BUSY','Too many concurrent uploads; retry shortly.'));return;}
+ activeUploads++;
+ let released=false;
+ const release=()=>{if(!released){released=true;activeUploads--;}};
+ res.once('finish',release);res.once('close',release);
+ next();
+};
 
 const businessUnitQuerySchema = z.object({ businessUnitId: z.string().uuid() });
 
@@ -52,7 +65,7 @@ bookkeepingAttachmentRouter.get('/attachments', async (req, res) => {
   res.json(await listBookkeepingAttachments(req.auth!.userId, attachmentListQuerySchema.parse(req.query)));
 });
 
-bookkeepingAttachmentRouter.post('/attachments/upload-intent', async (req, res) => {
+bookkeepingAttachmentRouter.post('/attachments/upload-intent', uploadLimiter, async (req, res) => {
   const data = await createBookkeepingAttachmentUploadIntent(
     req.auth!.userId,
     createAttachmentUploadIntentSchema.parse(req.body)
@@ -73,7 +86,8 @@ bookkeepingAttachmentRouter.get('/attachments/:attachmentId', async (req, res) =
 
 bookkeepingAttachmentRouter.post(
   '/attachments/:attachmentId/content',
-  express.raw({ type: 'application/octet-stream', limit: '100mb' }),
+  uploadLimiter, boundUpload,
+  express.raw({ type: 'application/octet-stream', limit: env.BOOKKEEPING_UPLOAD_MAX_BYTES }),
   async (req, res) => {
     const businessUnitId = queryBusinessUnitId(req.query);
     if (!Buffer.isBuffer(req.body)) {
@@ -103,7 +117,7 @@ bookkeepingAttachmentRouter.get('/attachments/:attachmentId/content', async (req
   res.send(stored.content);
 });
 
-bookkeepingAttachmentRouter.post('/attachments/:attachmentId/complete', async (req, res) => {
+bookkeepingAttachmentRouter.post('/attachments/:attachmentId/complete', uploadLimiter, boundUpload, async (req, res) => {
   const { businessUnitId } = attachmentBusinessUnitBodySchema.parse(req.body);
   res.json({
     data: await completeBookkeepingAttachment(
@@ -174,8 +188,8 @@ async function createTransactionAttachmentIntent(req: express.Request, res: expr
   res.status(201).json({ data: await createBookkeepingAttachmentUploadIntent(req.auth!.userId, input) });
 }
 
-bookkeepingAttachmentRouter.post('/transactions/:transactionId/attachments/upload-intent', createTransactionAttachmentIntent);
-bookkeepingAttachmentRouter.post('/transactions/:transactionId/attachments', createTransactionAttachmentIntent);
+bookkeepingAttachmentRouter.post('/transactions/:transactionId/attachments/upload-intent', uploadLimiter, createTransactionAttachmentIntent);
+bookkeepingAttachmentRouter.post('/transactions/:transactionId/attachments', uploadLimiter, createTransactionAttachmentIntent);
 
 async function journalAttachmentContext(userId: string, journalId: string, businessUnitId: string) {
   await getJournal(userId, businessUnitId, journalId);
