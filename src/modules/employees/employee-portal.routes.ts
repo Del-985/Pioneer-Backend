@@ -51,7 +51,7 @@ employeePortalRouter.post('/session/login',loginRateLimiter,async(req,res)=>{
   }
   const credentials=loginSchema.parse(req.body);
   const session=await createSession(credentials.email,credentials.password,
-    requestMetadata(req),24);
+    requestMetadata(req),24,'employee');
   try {
     const profile=await employeeProfile(session.user.id,session.user);
     res.setHeader('Cache-Control','no-store');
@@ -59,7 +59,7 @@ employeePortalRouter.post('/session/login',loginRateLimiter,async(req,res)=>{
       token:session.token,expiresAt:session.expiresAt,profile,
     }});
   }catch(error){
-    const auth=await authenticateSessionToken(session.token);
+    const auth=await authenticateSessionToken(session.token,'employee');
     await revokeSession(auth.sessionId,auth.userId,requestMetadata(req));
     throw error;
   }

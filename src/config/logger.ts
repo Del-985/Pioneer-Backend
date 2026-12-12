@@ -1,22 +1,19 @@
-import pino from 'pino';
+import pino, { type LoggerOptions } from 'pino';
 import { env } from './env.js';
 
-export const logger = pino({
+// pino-http serializes both request and response headers. Omit both header
+// collections, including Set-Cookie, rather than maintaining a fragile list of
+// credential-bearing headers. Method, URL, status and timing remain available.
+export const loggerOptions: LoggerOptions = {
   level: env.LOG_LEVEL,
-  // Session cookies and bearer credentials must never be written to
-  // application logs, even when pino-http serializes the full request headers.
   redact: {
-    paths: [
-      'req.headers.authorization',
-      'req.headers.cookie',
-      'req.headers["x-api-key"]',
-      'req.headers["proxy-authorization"]',
-      'req.headers["x-employee-session"]',
-    ],
-    censor: '[REDACTED]',
+    paths: ['req.headers', 'res.headers'],
+    remove: true,
   },
   base: {
     service: 'pioneer-backend',
     environment: env.NODE_ENV,
   },
-});
+};
+
+export const logger = pino(loggerOptions);

@@ -57,7 +57,7 @@ export const requireEmployeePortalAuth: RequestHandler = async (req, res, next) 
       throw new HttpError(401, 'INVALID_EMPLOYEE_SESSION',
         'This employee session is missing or invalid.');
     }
-    req.auth = await authenticateSessionToken(match[1]!);
+    req.auth = await authenticateSessionToken(match[1]!, 'employee');
     next();
   } catch (error) {
     next(error);

@@ -5,7 +5,8 @@ import type {AddressInfo} from 'node:net';
 import {app} from '../src/app.js';
 import {pool} from '../src/db/pool.js';
 import {hashPassword} from '../src/modules/auth/password.js';
-import {authenticateSessionToken} from '../src/modules/auth/auth.service.js';
+import {authenticateSessionToken,createSession} from '../src/modules/auth/auth.service.js';
+import {env} from '../src/config/env.js';
 
 const id={entity:randomUUID(),unit:randomUUID(),worker:randomUUID(),
   manager:randomUUID(),employee:randomUUID()};
@@ -46,6 +47,9 @@ test('employee cookie-blocked login succeeds via scoped bearer, revokes on logou
     [id.worker,id.manager,slug+'-worker@example.test',slug+'-manager@example.test',pwHash]);
   await pool.query(`INSERT INTO employees(id,business_unit_id,user_id,display_name,employee_number)
     VALUES($1,$2,$3,'Login Worker','SAFARI-LOGIN')`,[id.employee,id.unit,id.worker]);
+  // Give the worker an administrative role as well: the session audience,
+  // not merely missing privileges, must prevent cross-application access.
+  await pool.query("INSERT INTO user_role_assignments(user_id,role_id,business_unit_id) SELECT $1,id,$2 FROM roles WHERE key='business_admin'",[id.worker,id.unit]);
   server=app.listen(0,'127.0.0.1');
   await new Promise<void>((resolve,reject)=>{
     if(server!.listening)return resolve();
@@ -75,6 +79,24 @@ test('employee cookie-blocked login succeeds via scoped bearer, revokes on logou
   assert.equal(jobs.status,200);
   const admin=await call(base,'/api/auth/me',{headers:{origin,...bearer}});
   assert.equal(admin.status,401,'Bearer credential must not be accepted by platform Admin');
+  assert.equal((await authenticateSessionToken(data.token,'employee')).userId,id.worker);
+  for(const audience of ['web','scout','admin_mobile'] as const) {
+    await assert.rejects(authenticateSessionToken(data.token,audience));
+  }
+  const cookie={cookie:env.SESSION_COOKIE_NAME+'='+data.token};
+  assert.equal((await call(base,'/api/auth/me',{headers:cookie})).status,401);
+  assert.equal((await call(base,'/api/admin/business-units/'+id.unit+'/customers',{headers:cookie})).status,401);
+  assert.equal((await call(base,'/api/employee/me',{headers:cookie})).status,401);
+  const meta={ipAddress:null,userAgent:null};
+  for(const audience of ['web','scout','admin_mobile'] as const) {
+    const other=await createSession(slug+'-worker@example.test',password,meta,4,audience);
+    assert.equal((await call(base,'/api/employee/me',{headers:{authorization:'Bearer '+other.token}})).status,401);
+    if(audience==='web') {
+      const webCookie={cookie:env.SESSION_COOKIE_NAME+'='+other.token};
+      assert.equal((await call(base,'/api/auth/me',{headers:webCookie})).status,200);
+      assert.equal((await call(base,'/api/employee/me',{headers:webCookie})).status,200);
+    }
+  }
   const badOrigin=await call(base,'/api/employee/me',
     {headers:{origin:'https://www.pioneerlegacyworks.com',...bearer}});
   assert.equal(badOrigin.status,403);
@@ -94,6 +116,6 @@ test('employee cookie-blocked login succeeds via scoped bearer, revokes on logou
   });
   assert.equal(logout.status,204);
   assert.equal((await call(base,'/api/employee/me',{headers:{origin,...bearer}})).status,401);
-  await assert.rejects(authenticateSessionToken(data.token),(e:unknown)=>
+  await assert.rejects(authenticateSessionToken(data.token,'employee'),(e:unknown)=>
     typeof e==='object'&&e!==null&&'statusCode' in e&&e.statusCode===401);
 });
