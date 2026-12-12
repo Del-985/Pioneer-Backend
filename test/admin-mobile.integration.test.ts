@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import test,{after} from 'node:test';
+import type {AddressInfo} from 'node:net';
+import {app} from '../src/app.js';
+import {pool} from '../src/db/pool.js';
+import {hashPassword} from '../src/modules/auth/password.js';
+import {createSession,authenticateSessionToken} from '../src/modules/auth/auth.service.js';
+import {env} from '../src/config/env.js';
+
+const ids={entity:randomUUID(),unit:randomUUID(),other:randomUUID(),manager:randomUUID(),worker:randomUUID()};
+const originalFlag=process.env.ADMIN_MOBILE_ENABLED;
+const slug='mobile-test-'+ids.unit.slice(0,8),password='CI-only-mobile-test-password!';
+const email=(role:string)=>slug+'-'+role+'@example.test';
+let server:ReturnType<typeof app.listen>|null=null;
+after(async()=>{
+ if(originalFlag===undefined)delete process.env.ADMIN_MOBILE_ENABLED;else process.env.ADMIN_MOBILE_ENABLED=originalFlag;
+ if(server)await new Promise<void>((resolve,reject)=>server!.close(e=>e?reject(e):resolve()));
+ try{
+  await pool.query('DELETE FROM user_sessions WHERE user_id=ANY($1::uuid[])',[[ids.manager,ids.worker]]);
+  await pool.query('DELETE FROM users WHERE id=ANY($1::uuid[])',[[ids.manager,ids.worker]]);
+  await pool.query('DELETE FROM business_units WHERE id=ANY($1::uuid[])',[[ids.unit,ids.other]]);
+  await pool.query('DELETE FROM legal_entities WHERE id=$1',[ids.entity]);
+ }finally{await pool.end();}
+});
+test('mobile session isolation, admin eligibility, company scope, revocation and opt-in flag',async()=>{
+ await pool.query("INSERT INTO legal_entities(id,legal_name,display_name,slug) VALUES($1,'Mobile Test','Mobile Test',$2)",[ids.entity,slug]);
+ await pool.query("INSERT INTO business_units(id,legal_entity_id,name,slug) VALUES($1,$3,'Mobile Test A',$4),($2,$3,'Mobile Test B',$5)",[ids.unit,ids.other,ids.entity,slug+'-a',slug+'-b']);
+ const pw=await hashPassword(password);
+ await pool.query("INSERT INTO users(id,email,display_name,password_hash) VALUES($1,$3,'Mobile Test Manager',$5),($2,$4,'Mobile Test Worker',$5)",[ids.manager,ids.worker,email('manager'),email('worker'),pw]);
+ await pool.query("INSERT INTO user_role_assignments(user_id,role_id,business_unit_id) SELECT $1,id,$2 FROM roles WHERE key='business_admin'",[ids.manager,ids.unit]);
+ await pool.query("INSERT INTO user_role_assignments(user_id,role_id,business_unit_id) SELECT $1,id,$2 FROM roles WHERE key='employee'",[ids.worker,ids.unit]);
+ server=app.listen(0,'127.0.0.1');
+ await new Promise<void>((resolve,reject)=>{if(server!.listening)return resolve();server!.once('listening',resolve);server!.once('error',reject);});
+ const base='http://127.0.0.1:'+(server.address() as AddressInfo).port;
+ const call=(path:string,options:RequestInit={})=>fetch(base+path,{...options,headers:{'x-forwarded-for':'192.0.2.44',...options.headers}});
+ const mobile='/api/admin-mobile',meta={ipAddress:null,userAgent:null};
+ const sign=(role:string,extra:Record<string,string>={})=>call(mobile+'/session/login',{method:'POST',headers:{'content-type':'application/json',...extra},body:JSON.stringify({email:email(role),password})});
+ delete process.env.ADMIN_MOBILE_ENABLED;
+ assert.equal((await sign('manager')).status,503);
+ process.env.ADMIN_MOBILE_ENABLED='true';
+ assert.equal((await sign('worker')).status,403);
+ assert.equal((await sign('manager',{origin:'http://localhost:5173'})).status,403);
+ const logged=await sign('manager');assert.equal(logged.status,200);
+ assert.equal(logged.headers.get('set-cookie'),null);
+ assert.equal(logged.headers.get('cache-control'),'private, no-store');
+ const {token}=((await logged.json()) as {data:{token:string}}).data;
+ assert.match(token,/^[A-Za-z0-9_-]{43}$/);
+ const headers={authorization:'Bearer '+token};
+ assert.equal((await call(mobile+'/me',{headers})).status,200);
+ assert.equal((await call('/api/auth/me',{headers})).status,401);
+ assert.equal((await call('/api/auth/me',{headers:{cookie:env.SESSION_COOKIE_NAME+'='+token}})).status,401);
+ assert.equal((await call('/api/scout/me',{headers})).status,401);
+ await assert.rejects(authenticateSessionToken(token,'web'));
+ await assert.rejects(authenticateSessionToken(token,'scout'));
+ const web=await createSession(email('manager'),password,meta,4,'web');
+ const scout=await createSession(email('manager'),password,meta,4,'scout');
+ for(const other of [web.token,scout.token])assert.equal((await call(mobile+'/me',{headers:{authorization:'Bearer '+other}})).status,401);
+ assert.equal((await call(mobile+'/me',{headers:{...headers,cookie:'irrelevant=1'}})).status,403);
+ assert.equal((await call(mobile+'/business-units/'+ids.unit+'/customers',{headers})).status,200);
+ assert.equal((await call(mobile+'/business-units/'+ids.other+'/customers',{headers})).status,403);
+ assert.equal((await call(mobile+'/business-units/'+ids.unit+'/payroll/runs',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'})).status,403);
+ await pool.query('DELETE FROM user_role_assignments WHERE user_id=$1',[ids.manager]);
+ assert.equal((await call(mobile+'/me',{headers})).status,403);
+ assert.equal((await call(mobile+'/session/logout',{method:'POST',headers})).status,204);
+ assert.equal((await call(mobile+'/me',{headers})).status,401);
+});

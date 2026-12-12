@@ -10,8 +10,8 @@ const reads=[
  exact(unit+'/payroll/(rates|runs|accounts|labor-costs|adjustments|native/calculations|tax/calculations|payments|leave/balances|leave/requests|filings|compensation|provider-batches)'),
 ];
 const writes:Record<string,RegExp[]>={
- POST:[exact(unit+'/(customers|employees|schedule|work-orders)'),exact(unit+'/contacts/'+uuid+'/convert-to-customer')],
- PATCH:[exact(unit+'/(customers|employees|schedule|work-orders)/'+uuid),exact(unit+'/contacts/'+uuid+'/status')],
+ POST:[exact('/legal-entities'),exact('/business-units'),exact(unit+'/(customers|employees|schedule|work-orders|forms)'),exact(unit+'/contacts/'+uuid+'/convert-to-customer'),exact(unit+'/field/reports/'+uuid+'/review'),exact(unit+'/field/time/entries/'+uuid+'/review'),exact(unit+'/payroll/leave/requests/'+uuid+'/review')],
+ PATCH:[exact('/legal-entities/'+uuid),exact(unit),exact(unit+'/(customers|employees|schedule|work-orders|forms)/'+uuid),exact(unit+'/contacts/'+uuid+'/status')],
 };
 export function allowedMobileOperation(method:string,path:string):boolean {
  return (method==='GET'?reads:writes[method]??[]).some(r=>r.test(path));
