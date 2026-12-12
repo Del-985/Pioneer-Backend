@@ -59,7 +59,7 @@ test('mobile session isolation, admin eligibility, company scope, revocation and
  assert.equal((await call(mobile+'/me',{headers:{...headers,cookie:'irrelevant=1'}})).status,403);
  assert.equal((await call(mobile+'/business-units/'+ids.unit+'/customers',{headers})).status,200);
  assert.equal((await call(mobile+'/business-units/'+ids.other+'/customers',{headers})).status,403);
- assert.equal((await call(mobile+'/business-units/'+ids.unit+'/payroll/runs',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'})).status,403);
+ assert.equal((await call(mobile+'/business-units/'+ids.unit+'/payroll/runs/'+randomUUID()+'/payments',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'})).status,403);
  await pool.query('DELETE FROM user_role_assignments WHERE user_id=$1',[ids.manager]);
  assert.equal((await call(mobile+'/me',{headers})).status,403);
  assert.equal((await call(mobile+'/session/logout',{method:'POST',headers})).status,204);

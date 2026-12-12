@@ -10,3 +10,6 @@ management, file transfers and Scout mutations remain excluded from writes.
 Explicit leave, time-entry and field-report review operations are permitted
 through their existing scoped authorization and state validation.
 This is not an assertion of desktop feature parity.
+
+## v0.6 candidate additions
+Explicit scoped routes for employee invitations, shift offers, crew routes, time corrections, gross payroll registers and earnings calculation workflows, and Scout grants/territory/interaction management. Existing services remain the sole authority for permissions, transitions, audit and revision validation. Tax approval, payroll payments, provider submission and filing mutations remain blocked on mobile until dedicated workflows are validated.
