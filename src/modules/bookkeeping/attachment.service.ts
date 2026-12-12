@@ -16,7 +16,7 @@ import {
   createDownloadUrl,
   createUploadUrl,
   isObjectStorageConfigured,
-  readVerifiedDocumentObject, putBoundedObject,
+  copyVerifiedDocumentObject,
 } from './object-storage.service.js';
 
 type ListQuery = z.infer<typeof attachmentListQuerySchema>;
@@ -257,6 +257,8 @@ function assertAttachmentActive(row: AttachmentRow) {
   }
 }
 
+function assertPendingIntentFresh(row:AttachmentRow){if(Date.now()-new Date(row.created_at).getTime()>=24*60*60*1000)throw new HttpError(409,'ATTACHMENT_INTENT_EXPIRED','Upload intent expired. Create a new attachment.');}
+
 async function sealAttachment(client: PoolClient, row: AttachmentRow, checksum: string, userId: string, storageKey = row.storage_key) {
   await client.query(
     `UPDATE files SET storage_key=$2,checksum_sha256=$3,
@@ -281,6 +283,7 @@ export async function storeBookkeepingAttachmentStream(
     assertAttachmentActive(row);
     if(row.file_metadata?.storageProvider!=='database')throw new HttpError(409,'ATTACHMENT_STORAGE_PROVIDER_MISMATCH','This attachment uses external object storage.');
     if(row.file_metadata?.uploadStatus==='uploaded'||row.file_metadata?.sealedAt)throw new HttpError(409,'ATTACHMENT_IMMUTABLE','Upload a new attachment to correct this document.');
+    assertPendingIntentFresh(row);
     const expected=Number(row.byte_size);
     if(!Number.isSafeInteger(expected)||expected<1||expected>env.BOOKKEEPING_UPLOAD_MAX_BYTES)throw new HttpError(400,'DOCUMENT_SIZE_INVALID','Document size is invalid.');
     await client.query('CREATE TEMP TABLE pioneer_upload_chunks (seq integer PRIMARY KEY, content bytea NOT NULL) ON COMMIT DROP');
@@ -319,6 +322,7 @@ export async function completeBookkeepingAttachment(userId: string, businessUnit
   await withAttachmentLock(businessUnitId,attachmentId,async(row,client)=>{
     assertAttachmentActive(row);
     if (row.file_metadata?.uploadStatus === 'uploaded' && row.file_metadata?.sealedAt) return;
+    assertPendingIntentFresh(row);
     if (row.file_metadata?.storageProvider === 'database') {
       const stored=await client.query<{content:Buffer}>('SELECT content FROM bookkeeping_attachment_contents WHERE file_id=$1',[row.file_id]);
       if(!stored.rows[0])throw new HttpError(409,'ATTACHMENT_UPLOAD_INCOMPLETE','Upload the document before completing it.');
@@ -328,9 +332,9 @@ export async function completeBookkeepingAttachment(userId: string, businessUnit
       // a fresh server-only key; replaying the staging URL cannot alter the final file.
       const staging=typeof row.file_metadata?.stagingKey==='string'?row.file_metadata.stagingKey:row.storage_key;
       if(!row.content_type)throw new HttpError(409,'ATTACHMENT_UPLOAD_INCOMPLETE','Document content type is missing.');
-      const {content,checksum}=await readVerifiedDocumentObject(staging,row.content_type,row.byte_size,row.checksum_sha256,env.BOOKKEEPING_UPLOAD_MAX_BYTES);
       const finalKey=`bookkeeping/final/${row.legal_entity_id}/${businessUnitId}/${randomUUID()}/${safeFileName(row.file_name)}`;
-      await putBoundedObject(finalKey,row.content_type,content);
+      const checksum=await copyVerifiedDocumentObject(staging,finalKey,row.content_type,row.byte_size,row.checksum_sha256,env.BOOKKEEPING_UPLOAD_MAX_BYTES);
+      await assertBookkeepingBusinessUnit(userId,businessUnitId,'bookkeeping.write');
       await sealAttachment(client,row,checksum,userId,finalKey);
     }
   });

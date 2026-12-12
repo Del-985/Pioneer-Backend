@@ -1,3 +1,6 @@
+import {createReadStream} from 'node:fs';
+import {Readable} from 'node:stream';
+import {spoolVerifiedDocument} from './document-stream.js';
 import { verifiedDocumentChecksum } from './document-integrity.js';
 import {
   GetObjectCommand,
@@ -126,4 +129,21 @@ export async function readVerifiedDocumentObject(storageKey:string,contentType:s
   }
   const content=Buffer.concat(chunks);
   return {content,checksum:verifiedDocumentChecksum(content,expectedSize,expectedChecksum,maxBytes)};
+}
+
+export async function copyVerifiedDocumentObject(stagingKey:string,finalKey:string,contentType:string,expectedSize:string|number|null,expectedChecksum:string|null,maxBytes:number){
+ const config=requireStorageConfig(),signal=AbortSignal.timeout(90_000);
+ const result=await storageClient().send(new GetObjectCommand({Bucket:config.bucket,Key:stagingKey}),{abortSignal:signal});
+ if(!(result.Body instanceof Readable))throw new HttpError(404,'OBJECT_MISSING','Object content unavailable.');
+ const source=result.Body;
+ try{
+  if(result.ContentType!==contentType||Number(result.ContentLength)!==Number(expectedSize))throw new HttpError(409,'DOCUMENT_UPLOAD_MISMATCH','Uploaded document does not match the upload intent.');
+  const verified=await spoolVerifiedDocument(source,expectedSize,expectedChecksum,maxBytes,signal);
+  try{
+   const stream=createReadStream(verified.path);
+   try{await storageClient().send(new PutObjectCommand({Bucket:config.bucket,Key:finalKey,ContentType:contentType,ContentLength:verified.size,Body:stream}),{abortSignal:signal});}
+   finally{stream.destroy();}
+   return verified.checksum;
+  }finally{await verified.cleanup();}
+ }finally{source.destroy();}
 }
