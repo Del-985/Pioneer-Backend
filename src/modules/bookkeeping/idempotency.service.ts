@@ -26,7 +26,7 @@ export function normalizeIdempotencyKey(raw: string | undefined) {
 async function authorizationFingerprint(userId:string):Promise<string> {
   const {rows}=await pool.query<{grant_key:string}>(`SELECT DISTINCT concat_ws('|',r.scope,COALESCE(ura.legal_entity_id::text,''),COALESCE(ura.business_unit_id::text,''),p.key,COALESCE(bu.id::text,''),COALESCE(bu.legal_entity_id::text,'')) AS grant_key
     FROM users u JOIN user_role_assignments ura ON ura.user_id=u.id JOIN roles r ON r.id=ura.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id
-    LEFT JOIN business_units bu ON (r.scope='platform' OR (r.scope='legal_entity' AND bu.legal_entity_id=ura.legal_entity_id) OR (r.scope='business_unit' AND bu.id=ura.business_unit_id))
+    LEFT JOIN business_units bu ON ((r.scope='legal_entity' AND bu.legal_entity_id=ura.legal_entity_id) OR (r.scope='business_unit' AND bu.id=ura.business_unit_id))
     WHERE u.id=$1 AND u.status='active' ORDER BY grant_key`,[userId]);
   if(!rows.length)throw new HttpError(403,'FORBIDDEN','No active permissions are available for this request.');
   return requestHash(rows.map(r=>r.grant_key));
