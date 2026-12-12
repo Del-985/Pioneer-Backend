@@ -1,3 +1,4 @@
+import { openResetToken } from '../auth/reset-outbox-crypto.js';
 import nodemailer from 'nodemailer';
 import { env } from '../../config/env.js';
 import { pool } from '../../db/pool.js';
@@ -141,7 +142,7 @@ function renderMessage(row: OutboxRow): RenderedMessage {
   }
 
   if (row.template_key === 'password_reset') {
-    const token = textValue(row.payload.resetToken);
+    const token = openResetToken(row.payload.sealedResetToken, row.recipient, row.payload.expiresAt, row.payload.audience);
     // Never trust a recipient-controlled reset URL. Only configured server URLs
     // are used, so account-reset tokens cannot be redirected to an arbitrary host.
     const destination = row.payload.audience === 'employee'
@@ -236,6 +237,11 @@ async function claimBatch(channel: DeliveryChannel, limit: number): Promise<Outb
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await client.query(`UPDATE notification_outbox
+      SET payload = payload - 'sealedResetToken' - 'resetToken',
+          status = CASE WHEN status IN ('pending','failed','processing') THEN 'cancelled' ELSE status END
+      WHERE template_key='password_reset' AND (payload ? 'sealedResetToken' OR payload ? 'resetToken')
+        AND created_at <= now() - interval '30 minutes'`);
     const result = await client.query<OutboxRow>(
       `SELECT id, recipient, template_key, subject, payload, attempts
        FROM notification_outbox
@@ -269,14 +275,14 @@ async function markSent(row: OutboxRow) {
   await pool.query(
     `UPDATE notification_outbox
      SET status = 'sent', sent_at = now(), last_error = NULL,
-         payload = CASE WHEN template_key = 'password_reset' THEN payload - 'resetToken' ELSE payload END
+         payload = CASE WHEN template_key = 'password_reset' THEN payload - 'resetToken' - 'sealedResetToken' ELSE payload END
      WHERE id = $1`,
     [row.id]
   );
 }
 
 async function markFailed(row: OutboxRow, error: unknown) {
-  const message = error instanceof Error ? error.message : 'Unknown notification delivery failure';
+  const message = row.template_key === 'password_reset' ? 'Password reset delivery failed.' : error instanceof Error ? error.message : 'Unknown notification delivery failure';
   await pool.query(
     `UPDATE notification_outbox
      SET status = 'failed', last_error = $2,

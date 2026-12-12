@@ -3,6 +3,7 @@ import { pool } from '../../db/pool.js';
 import { env } from '../../config/env.js';
 import { HttpError } from '../../lib/http-error.js';
 import { hashPassword, verifyPassword } from './password.js';
+import { sealResetToken } from './reset-outbox-crypto.js';
 
 type Metadata = {
   ipAddress: string | null;
@@ -109,7 +110,7 @@ export async function requestPasswordReset(email: string, metadata: Metadata, op
       `INSERT INTO notification_outbox (
          channel, recipient, template_key, subject, payload
        ) VALUES ('email', $1, 'password_reset', 'Reset your Pioneer password', $2::jsonb)`,
-      [user.email, JSON.stringify({ resetToken: token, expiresAt: expiresAt.toISOString(), audience })]
+      [user.email, JSON.stringify({ sealedResetToken: sealResetToken(token, user.email, expiresAt.toISOString(), audience), expiresAt: expiresAt.toISOString(), audience })]
     );
     await client.query('COMMIT');
   } catch (error) {
