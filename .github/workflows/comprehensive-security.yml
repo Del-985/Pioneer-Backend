@@ -1,0 +1,45 @@
+name: Comprehensive authorized security verification
+on:
+  push:
+    branches: ['security/remediation-2026-12-12']
+permissions:
+  contents: read
+jobs:
+  isolated-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pioneer_security_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pioneer_security_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/pioneer_security_test
+      DATABASE_SSL: 'false'
+      LOG_LEVEL: fatal
+      CORS_ORIGINS: http://localhost:5173
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run migrate
+      - run: npm run typecheck
+      - name: Isolated adversarial HTTP and database tests
+        run: node --import tsx --test security/comprehensive.test.ts
+      - name: Existing regression suite
+        if: always()
+        run: npm test
+      - name: Dependency audit
+        if: always()
+        run: npm audit --omit=dev --audit-level=high

@@ -38,6 +38,8 @@ bookkeepingTransactionRouter.get('/', async (req, res) => {
 
 bookkeepingTransactionRouter.post('/', async (req, res) => {
   const input = createTransactionSchema.parse(req.body);
+  await assertBusinessUnitPermission(req.auth!.userId,input.businessUnitId,'bookkeeping.write');
+  if(input.post) await assertBusinessUnitPermission(req.auth!.userId,input.businessUnitId,'bookkeeping.post');
   if (input.type === 'manual') {
     await assertBusinessUnitPermission(req.auth!.userId, input.businessUnitId, 'bookkeeping.adjust');
   }

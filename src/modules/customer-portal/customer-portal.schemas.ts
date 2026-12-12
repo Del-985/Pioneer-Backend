@@ -39,7 +39,9 @@ const customerNotificationPreferencesSchema = z.object({
   marketing: z.boolean(),
 });
 
+export const customerEmailChangeCodeSchema=z.object({email:z.string().trim().email().max(320),currentPassword:z.string().min(1).max(200)});
 export const customerProfileUpdateSchema = z.object({
+  emailVerificationCode:z.string().trim().regex(/^[a-fA-F0-9]{32}$/).optional(),
   displayName: z.string().trim().min(1).max(160).optional(),
   email: z.string().trim().email().max(320).optional(),
   phone: z.string().trim().min(7).max(50).optional(),

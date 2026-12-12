@@ -217,8 +217,8 @@ async function createJournalAttachmentIntent(req: express.Request, res: express.
 }
 
 bookkeepingAttachmentRouter.get('/journals/:journalId/attachments', listJournalAttachments);
-bookkeepingAttachmentRouter.post('/journals/:journalId/attachments/upload-intent', createJournalAttachmentIntent);
-bookkeepingAttachmentRouter.post('/journals/:journalId/attachments', createJournalAttachmentIntent);
+bookkeepingAttachmentRouter.post('/journals/:journalId/attachments/upload-intent', uploadLimiter, createJournalAttachmentIntent);
+bookkeepingAttachmentRouter.post('/journals/:journalId/attachments', uploadLimiter, createJournalAttachmentIntent);
 bookkeepingAttachmentRouter.get('/journal-entries/:journalId/attachments', listJournalAttachments);
-bookkeepingAttachmentRouter.post('/journal-entries/:journalId/attachments/upload-intent', createJournalAttachmentIntent);
-bookkeepingAttachmentRouter.post('/journal-entries/:journalId/attachments', createJournalAttachmentIntent);
+bookkeepingAttachmentRouter.post('/journal-entries/:journalId/attachments/upload-intent', uploadLimiter, createJournalAttachmentIntent);
+bookkeepingAttachmentRouter.post('/journal-entries/:journalId/attachments', uploadLimiter, createJournalAttachmentIntent);

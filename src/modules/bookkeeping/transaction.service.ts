@@ -561,13 +561,27 @@ async function writeTransactionAudit(
   });
 }
 
-export async function listBookkeepingTransactions(userId: string, query: ListQuery) {
+export async function listBookkeepingTransactions(userId: string, query: ListQuery, presentation?: {sortBy:'date'|'amount'|'description'|'type'|'status'|'business';sortDirection:'asc'|'desc';presentedType:string|null}) {
   if (query.businessUnitId) {
     await assertBookkeepingBusinessUnit(userId, query.businessUnitId, 'bookkeeping.read');
   }
 
-  const result = await pool.query<TransactionRow>(
-    `${normalizedTransactionsCte}
+  const presentedTypeSql = `CASE WHEN transaction_type='manual' THEN CASE WHEN upper(entry_number) LIKE 'INCSPLIT-%' OR upper(entry_number) LIKE 'TAXSALE-%' THEN 'income' WHEN upper(entry_number) LIKE 'EXPSPLIT-%' THEN 'expense' WHEN upper(entry_number) LIKE 'OWNERDRAW-%' THEN 'owner_draw' WHEN upper(entry_number) LIKE 'LOANIN-%' THEN 'loan_received' WHEN upper(entry_number) LIKE 'LOANPAY-%' THEN 'loan_payment' WHEN upper(entry_number) LIKE 'TAXPAY-%' THEN 'sales_tax_payment' ELSE 'manual' END ELSE transaction_type END`;
+  const columns={date:'transaction_date',amount:'amount_cents',description:'lower(description)',type:'presented_type',status:'status',business:'lower(business_unit_name)'} as const;
+  const order=presentation?columns[presentation.sortBy]+' '+(presentation.sortDirection==='asc'?'ASC':'DESC')+', transaction_date DESC, transaction_id ASC':'transaction_date DESC, created_at DESC, transaction_id ASC';
+  const result = await pool.query<TransactionRow & {total_count:string}>(
+    `${normalizedTransactionsCte}, classified AS (SELECT normalized.*, ${presentedTypeSql} AS presented_type FROM normalized), filtered AS (SELECT * FROM classified
+     WHERE ($3::uuid IS NULL OR business_unit_id = $3)
+       AND ($4::uuid IS NULL OR legal_entity_id = $4)
+       AND ($5::uuid IS NULL OR $5 = ANY(account_ids))
+       AND ($6::text IS NULL OR transaction_type = $6)
+       AND ($7::text IS NULL OR status = $7)
+       AND ($8::date IS NULL OR transaction_date >= $8)
+       AND ($9::date IS NULL OR transaction_date <= $9)
+       AND ($10::bigint IS NULL OR amount_cents >= $10)
+       AND ($11::bigint IS NULL OR amount_cents <= $11)
+       AND ($12::text IS NULL OR description ILIKE '%' || $12 || '%' OR COALESCE(counterparty,'') ILIKE '%' || $12 || '%' OR COALESCE(entry_number,'') ILIKE '%' || $12 || '%')
+       AND ($15::text IS NULL OR presented_type=$15)), page AS (SELECT *,row_number() OVER (ORDER BY ${order}) AS sort_position FROM filtered ORDER BY ${order} LIMIT $13 OFFSET $14)
      SELECT
        transaction_id,
        transaction_type,
@@ -586,24 +600,8 @@ export async function listBookkeepingTransactions(userId: string, query: ListQue
        account_ids,
        created_at,
        updated_at
-     FROM normalized
-     WHERE ($3::uuid IS NULL OR business_unit_id = $3)
-       AND ($4::uuid IS NULL OR legal_entity_id = $4)
-       AND ($5::uuid IS NULL OR $5 = ANY(account_ids))
-       AND ($6::text IS NULL OR transaction_type = $6)
-       AND ($7::text IS NULL OR status = $7)
-       AND ($8::date IS NULL OR transaction_date >= $8)
-       AND ($9::date IS NULL OR transaction_date <= $9)
-       AND ($10::bigint IS NULL OR amount_cents >= $10)
-       AND ($11::bigint IS NULL OR amount_cents <= $11)
-       AND (
-         $12::text IS NULL
-         OR description ILIKE '%' || $12 || '%'
-         OR COALESCE(counterparty, '') ILIKE '%' || $12 || '%'
-         OR COALESCE(entry_number, '') ILIKE '%' || $12 || '%'
-       )
-     ORDER BY transaction_date DESC, created_at DESC
-     LIMIT $13 OFFSET $14`,
+       , totals.total_count::text
+     FROM (SELECT count(*) AS total_count FROM filtered) totals LEFT JOIN page ON true ORDER BY page.sort_position`,
     [
       userId,
       'bookkeeping.read',
@@ -619,10 +617,14 @@ export async function listBookkeepingTransactions(userId: string, query: ListQue
       query.search || null,
       query.limit,
       query.offset,
+      presentation?.presentedType ?? null,
     ]
   );
 
-  return { data: result.rows.map(mapTransaction), meta: paginationMeta(query, result.rows.length) };
+  const rows=result.rows.filter(row=>row.transaction_id!==null);
+  const total=Number(result.rows[0]?.total_count??0);
+  const meta={...paginationMeta(query,rows.length),total,hasMore:query.offset+rows.length<total,nextOffset:query.offset+rows.length<total?query.offset+rows.length:null};
+  return {data:rows.map(mapTransaction),meta};
 }
 
 export async function getBookkeepingTransaction(userId: string, transactionId: string) {

@@ -54,61 +54,8 @@ const splitIncomeSchema = z.object({
 });
 
 type ListedTransaction = Awaited<ReturnType<typeof listBookkeepingTransactions>>['data'][number];
-type ListQuery = Parameters<typeof listBookkeepingTransactions>[1];
-type PresentedTransaction = ListedTransaction & {
-  type: string;
-  splitIncome?: boolean;
-  splitExpense?: boolean;
-  ownerDraw?: boolean;
-  loanReceived?: boolean;
-  loanPayment?: boolean;
-  salesTaxSale?: boolean;
-  salesTaxPayment?: boolean;
-};
-
-function compareText(left: unknown, right: unknown) {
-  return String(left ?? '').localeCompare(String(right ?? ''), undefined, { sensitivity: 'base' });
-}
-
-function presentTransaction(transaction: ListedTransaction): PresentedTransaction {
-  return presentSpecialTransaction(transaction as PresentedTransaction);
-}
-
-function compareTransactions(left: PresentedTransaction, right: PresentedTransaction, sortBy: z.infer<typeof sortQuerySchema>['sortBy']) {
-  switch (sortBy) {
-    case 'amount':
-      return Number(left.amountCents ?? 0) - Number(right.amountCents ?? 0);
-    case 'description':
-      return compareText(left.description, right.description);
-    case 'type':
-      return compareText(left.type, right.type);
-    case 'status':
-      return compareText(left.status, right.status);
-    case 'business':
-      return compareText(left.businessUnitName, right.businessUnitName);
-    case 'date':
-    default:
-      return compareText(left.transactionDate, right.transactionDate);
-  }
-}
-
-async function loadAllMatchingTransactions(userId: string, query: ListQuery) {
-  const all: ListedTransaction[] = [];
-  let offset = 0;
-
-  while (true) {
-    const page = await listBookkeepingTransactions(userId, {
-      ...query,
-      limit: 200,
-      offset,
-    });
-    all.push(...page.data);
-    if (!page.meta.hasMore) break;
-    offset += 200;
-  }
-
-  return all;
-}
+type PresentedTransaction = ListedTransaction & {type:string;splitIncome?:boolean;splitExpense?:boolean;ownerDraw?:boolean;loanReceived?:boolean;loanPayment?:boolean;salesTaxSale?:boolean;salesTaxPayment?:boolean;};
+function presentTransaction(transaction: ListedTransaction): PresentedTransaction {return presentSpecialTransaction(transaction as PresentedTransaction);}
 
 bookkeepingTransactionListRouter.post('/split-income', async (req, res) => {
   const input = splitIncomeSchema.parse(req.body);
@@ -171,32 +118,6 @@ bookkeepingTransactionListRouter.get('/', async (req, res) => {
 
   const query = transactionListQuerySchema.parse(parseInput);
   const sort = sortQuerySchema.parse(req.query);
-  const allRaw = await loadAllMatchingTransactions(req.auth!.userId, query);
-  let all = allRaw.map(presentTransaction);
-
-  if (requestedType && presentedFilterTypes.has(requestedType)) {
-    all = all.filter((transaction) => transaction.type === requestedType);
-  }
-
-  const direction = sort.sortDirection === 'asc' ? 1 : -1;
-  all.sort((left, right) => {
-    const primary = compareTransactions(left, right, sort.sortBy) * direction;
-    if (primary !== 0) return primary;
-    const dateTieBreak = compareText(left.transactionDate, right.transactionDate) * -1;
-    if (dateTieBreak !== 0) return dateTieBreak;
-    return compareText(left.id, right.id);
-  });
-
-  const page = all.slice(query.offset, query.offset + query.limit);
-  res.json({
-    data: page,
-    meta: {
-      limit: query.limit,
-      offset: query.offset,
-      returned: page.length,
-      total: all.length,
-      hasMore: query.offset + page.length < all.length,
-      nextOffset: query.offset + page.length < all.length ? query.offset + query.limit : null,
-    },
-  });
+  const page=await listBookkeepingTransactions(req.auth!.userId,query,{...sort,presentedType:requestedType && presentedFilterTypes.has(requestedType)?requestedType:null});
+  res.json({data:page.data.map(presentTransaction),meta:page.meta});
 });

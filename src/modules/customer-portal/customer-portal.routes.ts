@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import {rateLimit} from 'express-rate-limit';
+import {PostgresRateLimitStore} from '../../lib/postgres-rate-limit-store.js';
 import { requireRouteParam } from '../../lib/route-param.js';
 import { customerAuthRouter } from './customer-auth.routes.js';
 import { listCustomerBookings } from './customer-booking-status.service.js';
@@ -6,6 +8,7 @@ import { listCustomerAvailability } from './customer-availability.service.js';
 import { requireCustomerAuth } from './customer-portal.middleware.js';
 import {
   customerBookingCreateSchema,
+  customerEmailChangeCodeSchema,
   customerPasswordChangeSchema,
   customerProfileUpdateSchema,
   customerPropertyCreateSchema,
@@ -25,6 +28,7 @@ import {
 } from './customer-portal.service.js';
 import {
   changeCustomerPassword,
+  requestCustomerEmailChange,
   getCustomerProfile,
   updateCustomerProfile,
 } from './customer-profile.service.js';
@@ -52,6 +56,8 @@ customerPortalRouter.get('/profile', async (req, res) => {
   res.json({ data: await getCustomerProfile(req.customerAuth!) });
 });
 
+const emailChangeLimiter=rateLimit({windowMs:60*60*1000,limit:4,keyGenerator:req=>req.customerAuth!.accountId,standardHeaders:'draft-8',legacyHeaders:false,store:new PostgresRateLimitStore('customer-email-change')});
+customerPortalRouter.post('/profile/email/code',emailChangeLimiter,async(req,res)=>{await requestCustomerEmailChange(req.customerAuth!,customerEmailChangeCodeSchema.parse(req.body));res.status(202).json({data:{sent:true}});});
 customerPortalRouter.patch('/profile', async (req, res) => {
   const input = customerProfileUpdateSchema.parse(req.body);
   res.json({ data: await updateCustomerProfile(req.customerAuth!, input) });
