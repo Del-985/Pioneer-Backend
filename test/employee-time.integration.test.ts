@@ -223,6 +223,8 @@ test('manager live clock uses existing audited time and permission boundaries',a
   const live=(await getManagerClock(id.manager,id.firstUnit)).data;
   assert.equal(live.employees[0]?.activeEntry?.id,entry.id);
   assert.equal(live.employees[0]?.canClockIn,false);
+  // Restore the synthetic shift start before closing to avoid overlap with earlier fixtures.
+  await pool.query('UPDATE employee_time_entries SET clock_in_at=$2 WHERE id=$1',[entry.id,entry.clockInAt]);
   await startBreak(id.employeeUser,id.firstUnit,false);
   const closed=(await managerClockOut(id.manager,id.firstUnit,id.employee,entry.id)).data;
   assert.equal(closed.reviewStatus,'submitted');
