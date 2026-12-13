@@ -1,7 +1,7 @@
 import { Router, type Request } from 'express';
 import { HttpError } from '../../lib/http-error.js';
 import { markMobileAuthenticated } from '../../middleware/auth.js';
-import { loginRateLimiter } from '../auth/auth.routes.js';
+import { loginRateLimiter, loginAccountRateLimiter } from '../auth/auth.routes.js';
 import { loginSchema } from '../auth/auth.schemas.js';
 import { createSession,authenticateSessionToken,getAccessSummary,revokeSession } from '../auth/auth.service.js';
 import { adminOverviewRouter } from '../admin/admin-overview.routes.js';
@@ -26,9 +26,9 @@ adminMobileRouter.use((req,res,next)=>{
  if(req.get('origin')||req.get('sec-fetch-site')||req.get('cookie'))return next(new HttpError(403,'ADMIN_MOBILE_NATIVE_ONLY','Native administration requires an isolated native session.'));
  next();
 });
-adminMobileRouter.post('/session/login',loginRateLimiter,async(req,res)=>{
+adminMobileRouter.post('/session/login',loginRateLimiter,loginAccountRateLimiter,async(req,res)=>{
  const input=loginSchema.parse(req.body);
- const session=await createSession(input.email,input.password,meta(req),4,'admin_mobile');
+ const session=await createSession(input.email,input.password,meta(req),4,'admin_mobile',input.otp?{otp:input.otp}:{});
  try{
   const access=await getAccessSummary(session.user.id);
   if(!hasMobileAdminAccess(access))throw new HttpError(403,'ADMIN_MOBILE_DENIED','Administrative access is required.');

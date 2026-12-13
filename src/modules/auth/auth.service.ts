@@ -1,3 +1,4 @@
+import { enforceMfa, type MfaInput } from './mfa.service.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { env } from '../../config/env.js';
 import { pool } from '../../db/pool.js';
@@ -54,6 +55,7 @@ export async function createSession(
   metadata: SessionMetadata,
   ttlHours = env.SESSION_TTL_HOURS,
   audience: 'web' | 'scout' | 'admin_mobile' | 'employee' = 'web',
+  mfa: MfaInput = {},
 ) {
   const userResult = await pool.query<UserRow>(
     `SELECT id, email, display_name, password_hash, status
@@ -86,6 +88,7 @@ export async function createSession(
     if (locked.rows[0]?.status !== 'active' || locked.rows[0]?.password_hash !== user.password_hash) throw invalidCredentials();
     if (upgradedHash) await client.query('UPDATE users SET password_hash=$2,updated_at=now() WHERE id=$1',[user.id,upgradedHash]);
 
+    const trustedDevice = await enforceMfa(client,user.id,mfa,audience==='web');
     const sessionResult = await client.query<{ id: string }>(
       `INSERT INTO user_sessions (
          user_id,
@@ -135,6 +138,7 @@ export async function createSession(
     return {
       token,
       expiresAt,
+      trustedDevice,
       user: {
         id: user.id,
         email: user.email,

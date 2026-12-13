@@ -2,7 +2,7 @@ import { Router, type Request } from 'express';
 import {getField,mutateField} from './field.service.js';
 import { pool } from '../../db/pool.js';
 import { HttpError } from '../../lib/http-error.js';
-import { loginRateLimiter } from '../auth/auth.routes.js';
+import { loginRateLimiter, loginAccountRateLimiter } from '../auth/auth.routes.js';
 import { loginSchema } from '../auth/auth.schemas.js';
 import { createSession, authenticateSessionToken, revokeSession, type AuthContext } from '../auth/auth.service.js';
 
@@ -24,9 +24,9 @@ scoutRouter.use((req,res,next)=>{
   if(req.get('origin')||req.get('sec-fetch-site')) return next(new HttpError(403,'SCOUT_NATIVE_ONLY','Scout authentication requires the native application.'));
   next();
 });
-scoutRouter.post('/session/login',loginRateLimiter,async(req,res)=>{
+scoutRouter.post('/session/login',loginRateLimiter,loginAccountRateLimiter,async(req,res)=>{
   const input=loginSchema.parse(req.body);
-  const session=await createSession(input.email,input.password,metadata(req),12,'scout');
+  const session=await createSession(input.email,input.password,metadata(req),12,'scout',input.otp?{otp:input.otp}:{});
   try {
     const data=await profile(session.user);
     res.json({data:{token:session.token,expiresAt:session.expiresAt,profile:data}});

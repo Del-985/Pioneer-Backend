@@ -5,6 +5,9 @@ const passwordSchema = z.string().min(12).max(200);
 export const loginSchema = z.object({
   email: z.string().trim().email().max(254),
   password: z.string().min(10).max(200),
+  otp: z.string().trim().regex(/^(?:\d{6}|[a-fA-F0-9]{32})$/).optional(),
+  rememberDevice: z.boolean().optional(),
+  deviceName: z.string().trim().min(1).max(100).optional(),
 });
 
 export const changePasswordSchema = z.object({
