@@ -1,0 +1,6 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {scoutUpdatePolicy} from '../src/modules/scout/scout-update-policy.js';
+test('unset policy preserves normal service',()=>{const p=scoutUpdatePolicy({});assert.equal(p.publicationPaused,false);assert.equal(p.distributionPaused,false);assert.equal(p.revoked('a'.repeat(64)),false);});
+test('publication can stop independently; distribution pause stops both',()=>{const p=scoutUpdatePolicy({SCOUT_UPDATE_PUBLICATION_PAUSED:'true'});assert.equal(p.publicationPaused,true);assert.equal(p.distributionPaused,false);const q=scoutUpdatePolicy({SCOUT_UPDATE_DISTRIBUTION_PAUSED:'true'});assert.equal(q.publicationPaused,true);assert.equal(q.distributionPaused,true);});
+test('revoked digests are exact and invalid configuration fails closed',()=>{const h='a'.repeat(64),other='b'.repeat(64);const p=scoutUpdatePolicy({SCOUT_REVOKED_UPDATE_SHA256:h+', '+other});assert.equal(p.revoked(h),true);assert.equal(p.revoked(other),true);assert.equal(p.revoked('c'.repeat(64)),false);for(const env of [{SCOUT_REVOKED_UPDATE_SHA256:'oops'},{SCOUT_UPDATE_DISTRIBUTION_PAUSED:'oops'}]){const q=scoutUpdatePolicy(env);assert.equal(q.distributionPaused,true);assert.equal(q.publicationPaused,true);}});
