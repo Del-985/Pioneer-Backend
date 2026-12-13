@@ -2,7 +2,7 @@ import { pool } from '../../db/pool.js';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { HttpError } from '../../lib/http-error.js';
-import { assertBusinessUnitPermission } from '../access/authorization.service.js';
+import { assertBusinessUnitPermission,hasBusinessUnitPermission } from '../access/authorization.service.js';
 import { employeeSelf } from './employee-scheduling.service.js';
 
 export const TIME_ZONE = 'America/Detroit';
@@ -453,4 +453,69 @@ export async function getEntryHistory(userId:string,businessUnitId:string,id:str
   return {data:events.rows.map(e=>({
     action:e.action,actorUserId:e.actor_user_id,occurredAt:e.occurred_at,details:e.metadata,
   }))};
+}
+
+
+// Manager-operated live clock. The selected business unit and employee are
+// authoritative; clients never supply payroll timestamps or impersonate workers.
+export const managerClockOutSchema=z.object({entryId:uuid}).strict();
+export const managerClockInSchema=z.object({}).strict();
+export async function getManagerClock(userId:string,businessUnitId:string){
+  await assertBusinessUnitPermission(userId,businessUnitId,'timekeeping.read');
+  const canWrite=await hasBusinessUnitPermission(userId,businessUnitId,'timekeeping.write');
+  const result=await pool.query<{id:string;display_name:string;status:string;unit_status:string;entry_id:string|null;clock_in_at:Date|null;break_started_at:Date|null;break_paid:boolean|null;server_now:Date}>(`
+    SELECT e.id,e.display_name,e.status,b.status AS unit_status,
+      t.id AS entry_id,t.clock_in_at,t.active_break_started_at AS break_started_at,
+      t.active_break_paid AS break_paid,statement_timestamp() AS server_now
+    FROM employees e JOIN business_units b ON b.id=e.business_unit_id
+    LEFT JOIN employee_time_entries t ON t.employee_id=e.id AND t.business_unit_id=e.business_unit_id AND t.clock_out_at IS NULL
+    WHERE e.business_unit_id=$1 AND (e.status='active' OR t.id IS NOT NULL)
+    ORDER BY e.display_name,e.id`,[businessUnitId]);
+  const now=result.rows[0]?.server_now??new Date();
+  return {data:{serverNow:now,canWrite,employees:result.rows.map(r=>({
+    id:r.id,name:r.display_name,status:r.status,
+    canClockIn:canWrite&&r.status==='active'&&r.unit_status==='active'&&!r.entry_id,
+    activeEntry:r.entry_id?{id:r.entry_id,clockInAt:r.clock_in_at,breakStartedAt:r.break_started_at,breakPaid:r.break_paid}:null,
+  }))}};
+}
+export async function managerClockIn(userId:string,businessUnitId:string,employeeId:string){
+  await assertBusinessUnitPermission(userId,businessUnitId,'timekeeping.write');
+  return transaction(async c=>{
+    await lockForManager(c,employeeId,businessUnitId);
+    const active=await c.query(`SELECT 1 FROM employees e JOIN business_units b ON b.id=e.business_unit_id
+       WHERE e.id=$1 AND e.business_unit_id=$2 AND e.status='active' AND b.status='active'`,[employeeId,businessUnitId]);
+    if(!active.rows[0])throw new HttpError(409,'EMPLOYEE_INACTIVE','Clock-in requires an active employee and business unit.');
+    const opened=await c.query<IdRow>('SELECT id FROM employee_time_entries WHERE employee_id=$1 AND clock_out_at IS NULL',[employeeId]);
+    if(opened.rows.length)throw new HttpError(409,'ALREADY_CLOCKED_IN','This employee is already clocked in. Refresh their status.');
+    const now=new Date();
+    await assertNoOverlap(c,employeeId,now,new Date(now.getTime()+1000));
+    const inserted=await c.query<IdRow>(`INSERT INTO employee_time_entries(business_unit_id,employee_id,clock_in_at)
+      VALUES($1,$2,$3) RETURNING id`,[businessUnitId,employeeId,now]);
+    const entry=await lockEntry(c,businessUnitId,inserted.rows[0]!.id);
+    await logAction(c,userId,entry,'clock_in',{managerOperated:true,source:'admin_time_clock'});
+    return {data:mapTimeEntry(entry)};
+  });
+}
+export async function managerClockOut(userId:string,businessUnitId:string,employeeId:string,entryId:string){
+  await assertBusinessUnitPermission(userId,businessUnitId,'timekeeping.write');
+  return transaction(async c=>{
+    await lockForManager(c,employeeId,businessUnitId);
+    const entry=await lockEntry(c,businessUnitId,entryId);
+    if(entry.employee_id!==employeeId)throw new HttpError(404,'TIME_ENTRY_NOT_FOUND','Time entry not found for this employee.');
+    if(entry.clock_out_at)throw new HttpError(409,'ALREADY_CLOSED','This shift is already closed. Refresh the time clock.');
+    const now=new Date(Math.max(Date.now(),entry.clock_in_at.getTime()+1));
+    const seconds=entry.active_break_started_at?secondsBetween(entry.active_break_started_at,now):0;
+    const paid=entry.paid_break_seconds+(entry.active_break_paid?seconds:0);
+    const unpaid=entry.unpaid_break_seconds+(entry.active_break_started_at&&!entry.active_break_paid?seconds:0);
+    // A missed shift over 48 hours requires the existing verified-time correction
+    // workflow rather than silently submitting an implausible payroll interval.
+    validateCorrection(entry.clock_in_at,now,unpaid,paid);
+    await assertNoOverlap(c,employeeId,entry.clock_in_at,now,entry.id);
+    await c.query(`UPDATE employee_time_entries SET clock_out_at=$2,paid_break_seconds=$3,
+      unpaid_break_seconds=$4,active_break_started_at=NULL,active_break_paid=NULL,review_status='submitted'
+      WHERE id=$1`,[entry.id,now,paid,unpaid]);
+    await logAction(c,userId,entry,'clock_out',{managerOperated:true,source:'admin_time_clock',
+      autoEndedBreak:!!entry.active_break_started_at,breakSeconds:seconds});
+    return {data:await mapById(c,entry.id)};
+  });
 }

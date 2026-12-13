@@ -15,6 +15,7 @@ import {
   adminTimeQuerySchema,correctionSchema,manualEntrySchema,reviewSchema,
   getAdminTimesheets,correctTimeEntry,managerCloseOpenTime,
   manualTimeEntry,reviewTimeEntry,getEntryHistory,
+  getManagerClock,managerClockIn,managerClockOut,managerClockInSchema,managerClockOutSchema,
 } from './employee-time.service.js';
 
 export const adminFieldRouter=Router({mergeParams:true});
@@ -93,4 +94,18 @@ adminFieldRouter.post('/time/entries/:entryId/review',async(req,res)=>{
 adminFieldRouter.get('/time/entries/:entryId/history',async(req,res)=>{
   res.json(await getEntryHistory(req.auth!.userId,unit(req),
     requireRouteParam(req,'entryId')));
+});
+
+adminFieldRouter.get('/time/clock',async(req,res)=>{
+  res.json(await getManagerClock(req.auth!.userId,unit(req)));
+});
+adminFieldRouter.post('/time/clock/:employeeId/in',async(req,res)=>{
+  managerClockInSchema.parse(req.body);
+  res.status(201).json(await managerClockIn(req.auth!.userId,unit(req),
+    z.string().uuid().parse(requireRouteParam(req,'employeeId'))));
+});
+adminFieldRouter.post('/time/clock/:employeeId/out',async(req,res)=>{
+  const {entryId}=managerClockOutSchema.parse(req.body);
+  res.json(await managerClockOut(req.auth!.userId,unit(req),
+    z.string().uuid().parse(requireRouteParam(req,'employeeId')),entryId));
 });

@@ -6,6 +6,7 @@ import {
   clockIn,startBreak,endBreak,clockOut,getEmployeeTimesheet,getAdminTimesheets,
   correctTimeEntry,managerCloseOpenTime,manualTimeEntry,reviewTimeEntry,
   getEntryHistory,validateWeekStart,mondayOfLocalWeek,mapTimeEntry,
+  getManagerClock,managerClockIn,managerClockOut,managerClockInSchema,managerClockOutSchema,
 } from '../src/modules/employees/employee-time.service.js';
 
 const id={
@@ -195,4 +196,44 @@ test('v0.3 time clock, break transitions, management review, corrections and aud
   await assert.rejects(clockIn(id.otherUser,{businessUnitId:id.firstUnit}),isError(403));
   await assert.rejects(reviewTimeEntry(id.manager,id.otherUnit,manual.id,
     {decision:'approve'}),isError(403));
+});
+
+test('manager live clock uses existing audited time and permission boundaries',async()=>{
+  assert.throws(()=>managerClockInSchema.parse({clockInAt:'2026-01-01'}));
+  assert.throws(()=>managerClockOutSchema.parse({entryId:randomUUID(),clockOutAt:'2026-01-01'}));
+  await assert.rejects(getManagerClock(id.viewer,id.firstUnit),isError(403));
+  await assert.rejects(managerClockIn(id.viewer,id.firstUnit,id.employee),isError(403));
+  await assert.rejects(managerClockIn(id.manager,id.otherUnit,id.otherEmployee),isError(403));
+  await assert.rejects(managerClockIn(id.manager,id.firstUnit,id.otherEmployee),isError(404));
+  const before=(await getManagerClock(id.manager,id.firstUnit)).data;
+  assert.equal(before.canWrite,true);
+  assert.equal(before.employees.length,1);
+  assert.equal(before.employees[0]?.activeEntry,null);
+  assert.equal(before.employees[0]?.canClockIn,true);
+  const attempts=await Promise.allSettled([
+    managerClockIn(id.manager,id.firstUnit,id.employee),
+    managerClockIn(id.manager,id.firstUnit,id.employee),
+  ]);
+  assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);
+  const success=attempts.find(x=>x.status==='fulfilled');
+  assert.ok(success?.status==='fulfilled');
+  const entry=success.value.data;
+  // Ensure older open shifts remain visible irrespective of the report week.
+  await pool.query("UPDATE employee_time_entries SET clock_in_at=now()-interval '25 hours' WHERE id=$1",[entry.id]);
+  const live=(await getManagerClock(id.manager,id.firstUnit)).data;
+  assert.equal(live.employees[0]?.activeEntry?.id,entry.id);
+  assert.equal(live.employees[0]?.canClockIn,false);
+  await startBreak(id.employeeUser,id.firstUnit,false);
+  const closed=(await managerClockOut(id.manager,id.firstUnit,id.employee,entry.id)).data;
+  assert.equal(closed.reviewStatus,'submitted');
+  assert.equal(closed.breakStartedAt,null);
+  assert.equal(closed.isOpen,false);
+  await assert.rejects(managerClockOut(id.manager,id.firstUnit,id.employee,entry.id),isError(409));
+  const history=(await getEntryHistory(id.manager,id.firstUnit,entry.id)).data;
+  assert.ok(history.some(x=>x.action==='clock_in'&&x.actorUserId===id.manager&&x.details.managerOperated===true));
+  assert.ok(history.some(x=>x.action==='clock_out'&&x.actorUserId===id.manager&&x.details.managerOperated===true));
+  const next=(await managerClockIn(id.manager,id.firstUnit,id.employee)).data;
+  await assert.rejects(managerClockOut(id.manager,id.firstUnit,id.employee,entry.id),isError(409));
+  assert.equal((await getManagerClock(id.manager,id.firstUnit)).data.employees[0]?.activeEntry?.id,next.id);
+  await managerClockOut(id.manager,id.firstUnit,id.employee,next.id);
 });

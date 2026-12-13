@@ -4,6 +4,10 @@ import {allowedMobileOperation,hasMobileAdminAccess} from '../src/modules/admin-
 const unit='/business-units/11111111-1111-4111-8111-111111111111';
 test('only enumerated native operations are enabled',()=>{
  assert.ok(allowedMobileOperation('GET',unit+'/payroll/runs'));
+ assert.ok(allowedMobileOperation('GET',unit+'/field/time/clock'));
+ assert.ok(allowedMobileOperation('POST',unit+'/field/time/clock/22222222-2222-4222-8222-222222222222/in'));
+ assert.ok(allowedMobileOperation('POST',unit+'/field/time/clock/22222222-2222-4222-8222-222222222222/out'));
+ assert.equal(allowedMobileOperation('POST',unit+'/field/time/clock/22222222-2222-4222-8222-222222222222/approve'),false);
  assert.ok(allowedMobileOperation('POST',unit+'/customers'));
  assert.ok(allowedMobileOperation('GET','/reporting/consolidated'));
  assert.ok(allowedMobileOperation('PUT','/sites/outdoor-services/profile'));
