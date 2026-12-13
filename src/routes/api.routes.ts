@@ -38,7 +38,10 @@ import { adminMobileRouter } from '../modules/admin-mobile/admin-mobile.routes.j
 
 import { adminMobileUpdateRouter } from '../modules/admin-mobile/admin-mobile-update.routes.js';
 
+import { authenticatorUpdateRouter } from '../modules/auth/authenticator-update.routes.js';
+
 export const apiRouter = Router();
+apiRouter.use('/authenticator-updates', authenticatorUpdateRouter);
 apiRouter.use('/admin-mobile-updates', adminMobileUpdateRouter);
 apiRouter.use('/admin-mobile', adminMobileRouter);
 
