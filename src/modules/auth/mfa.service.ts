@@ -52,24 +52,25 @@ async function useCode(client:PoolClient,userId:string,row:MfaRow,code:string):P
   await client.query('UPDATE user_mfa SET last_step=$2 WHERE user_id=$1',[userId,step]);return 'totp';
  }finally{secret.fill(0);}
 }
-export async function enforceMfa(client:PoolClient,userId:string,input:MfaInput={},allowTrusted=false){
+export async function enforceMfa(client:PoolClient,userId:string,input:MfaInput={},audience: 'web'|'admin_mobile'|false=false){
  const row=await readMfa(client,userId);
  if(!row)return null;
  // Missing deployment key must never silently disable enrolled MFA.
  encryptionKey();
- if(allowTrusted&&input.trustedToken&&/^[A-Za-z0-9_-]{43}$/.test(input.trustedToken)){
-  const used=await client.query('UPDATE user_trusted_devices SET last_used_at=now() WHERE user_id=$1 AND token_hash=$2 AND expires_at>now() RETURNING id',[userId,hash(input.trustedToken)]);
+ if(audience&&!input.otp&&input.trustedToken&&/^[A-Za-z0-9_-]{43}$/.test(input.trustedToken)){
+  const used=await client.query('UPDATE user_trusted_devices SET last_used_at=now() WHERE user_id=$1 AND token_hash=$2 AND audience=$3 AND expires_at>now() RETURNING id',[userId,hash(input.trustedToken),audience]);
   if(used.rowCount===1)return null;
  }
  if(!input.otp)throw new HttpError(401,'MFA_REQUIRED','Enter the code from Pioneer Authenticator or a recovery code.');
  const method=await useCode(client,userId,row,input.otp);
- if(method!=='totp'||!allowTrusted||!input.rememberDevice)return null;
+ if(method!=='totp'||!audience||!input.rememberDevice)return null;
  const token=randomBytes(32).toString('base64url');
  const expiresAt=new Date(Date.now()+30*86400000);
  await client.query('DELETE FROM user_trusted_devices WHERE user_id=$1 AND expires_at<=now()',[userId]);
  await client.query('DELETE FROM user_trusted_devices WHERE user_id=$1 AND id IN (SELECT id FROM user_trusted_devices WHERE user_id=$1 ORDER BY last_used_at DESC OFFSET 9)',[userId]);
- await client.query('INSERT INTO user_trusted_devices(user_id,token_hash,name,expires_at) VALUES($1,$2,$3,$4)',[userId,hash(token),input.deviceName?.trim()||'Remembered browser',expiresAt]);
- return {token,expiresAt};
+ const inserted=await client.query<{id:string}>('INSERT INTO user_trusted_devices(user_id,token_hash,name,expires_at,audience) VALUES($1,$2,$3,$4,$5) RETURNING id',[userId,hash(token),input.deviceName?.trim()||(audience==='admin_mobile'?'Pioneer Admin Android':'Remembered browser'),expiresAt,audience]);
+ const id=inserted.rows[0]!.id;
+ return {id,token,expiresAt};
 }
 async function lockedUser(client:PoolClient,userId:string,password:string){
  const user=(await client.query<{password_hash:string;email:string;status:string}>('SELECT password_hash,email,status FROM users WHERE id=$1 FOR UPDATE',[userId])).rows[0];
@@ -125,7 +126,7 @@ export async function disableMfa(userId:string,password:string,otp:string){
 }
 export async function mfaStatus(userId:string,trustedToken?:string){
  const mfa=await pool.query('SELECT 1 FROM user_mfa WHERE user_id=$1',[userId]);
- const devices=await pool.query('SELECT id,name,created_at AS "createdAt",last_used_at AS "lastUsedAt",expires_at AS "expiresAt",token_hash=$2 AS current FROM user_trusted_devices WHERE user_id=$1 AND expires_at>now() ORDER BY last_used_at DESC',[userId,hash(trustedToken||'')]);
+ const devices=await pool.query('SELECT id,name,audience,created_at AS "createdAt",last_used_at AS "lastUsedAt",expires_at AS "expiresAt",token_hash=$2 AS current FROM user_trusted_devices WHERE user_id=$1 AND expires_at>now() ORDER BY last_used_at DESC',[userId,hash(trustedToken||'')]);
  return {enabled:mfa.rowCount===1,enrollmentAvailable:enrollmentAvailable(),devices:devices.rows};
 }
 export async function revokeTrusted(userId:string,id?:string){

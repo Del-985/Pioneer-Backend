@@ -88,7 +88,7 @@ export async function createSession(
     if (locked.rows[0]?.status !== 'active' || locked.rows[0]?.password_hash !== user.password_hash) throw invalidCredentials();
     if (upgradedHash) await client.query('UPDATE users SET password_hash=$2,updated_at=now() WHERE id=$1',[user.id,upgradedHash]);
 
-    const trustedDevice = await enforceMfa(client,user.id,mfa,audience==='web');
+    const trustedDevice = await enforceMfa(client,user.id,mfa,audience==='web'||audience==='admin_mobile'?audience:false);
     const sessionResult = await client.query<{ id: string }>(
       `INSERT INTO user_sessions (
          user_id,

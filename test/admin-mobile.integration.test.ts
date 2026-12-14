@@ -86,9 +86,29 @@ test('mobile session isolation, admin eligibility, company scope, revocation and
   assert.equal((await call(mobile+'/me',{headers})).status,401);
   await assert.rejects(authenticateSessionToken(web.token,'web'));
   await assert.rejects(authenticateSessionToken(scout.token,'scout'));
-  const recovery=await call(mobile+'/session/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:email('manager'),password,otp:recoveryCodes[0]})});
+  const recovery=await call(mobile+'/session/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:email('manager'),password,otp:recoveryCodes[0],rememberDevice:true})});
   assert.equal(recovery.status,200);
-  headers={authorization:'Bearer '+((await recovery.json()) as {data:{token:string}}).data.token};
+  const recovered=((await recovery.json()) as {data:{token:string;trustedDevice?:unknown}}).data;
+  assert.equal(recovered.trustedDevice,undefined);
+  headers={authorization:'Bearer '+recovered.token};
+  // Move the isolated fixture's replay watermark back one step; do not wait
+  // for a wall-clock TOTP rollover in CI. Production never resets this value.
+  const step=Math.floor(Date.now()/30000);
+  await pool.query('UPDATE user_mfa SET last_step=$2 WHERE user_id=$1',[ids.manager,step-1]);
+  const remember=await createSession(email('manager'),password,meta,4,'admin_mobile',{otp:totp(Buffer.from(bytes),step),rememberDevice:true});
+  assert.ok(remember.trustedDevice);
+  const device=remember.trustedDevice!;
+  assert.equal((await pool.query('SELECT audience FROM user_trusted_devices WHERE id=$1',[device.id])).rows[0]?.audience,'admin_mobile');
+  const trusted=await createSession(email('manager'),password,meta,4,'admin_mobile',{trustedToken:device.token});
+  assert.equal(trusted.trustedDevice,null);
+  await assert.rejects(createSession(email('manager'),password,meta,4,'web',{trustedToken:device.token}),{code:'MFA_REQUIRED'});
+  await assert.rejects(createSession(email('manager'),password,meta,4,'scout',{trustedToken:device.token}),{code:'MFA_REQUIRED'});
+  await assert.rejects(createSession(email('manager'),password+'wrong',meta,4,'admin_mobile',{trustedToken:device.token}),{code:'INVALID_CREDENTIALS'});
+  await pool.query("UPDATE user_trusted_devices SET expires_at=now()-interval '1 second' WHERE id=$1",[device.id]);
+  await assert.rejects(createSession(email('manager'),password,meta,4,'admin_mobile',{trustedToken:device.token}),{code:'MFA_REQUIRED'});
+  await pool.query("UPDATE user_trusted_devices SET expires_at=now()+interval '1 day' WHERE id=$1",[device.id]);
+  assert.equal((await call(mobile+'/account/mfa/devices/'+device.id,{method:'DELETE',headers})).status,204);
+  await assert.rejects(createSession(email('manager'),password,meta,4,'admin_mobile',{trustedToken:device.token}),{code:'MFA_REQUIRED'});
   assert.equal((await call(mobile+'/account/mfa/devices',{method:'DELETE',headers})).status,204);
   assert.equal((await post('/disable',{password,otp:recoveryCodes[1]!})).status,204);
   assert.equal((await call(mobile+'/me',{headers})).status,401);

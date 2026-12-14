@@ -29,13 +29,18 @@ adminMobileRouter.use((req,res,next)=>{
  next();
 });
 adminMobileRouter.post('/session/login',loginRateLimiter,loginAccountRateLimiter,async(req,res)=>{
- const input=loginSchema.parse(req.body);
- const session=await createSession(input.email,input.password,meta(req),4,'admin_mobile',input.otp?{otp:input.otp}:{});
+ const input=loginSchema.extend({trustedToken:z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional()}).parse(req.body);
+ const session=await createSession(input.email,input.password,meta(req),4,'admin_mobile',{
+  ...(input.otp?{otp:input.otp}:{}),
+  ...(input.trustedToken?{trustedToken:input.trustedToken}:{}),
+  ...(input.rememberDevice?{rememberDevice:true,deviceName:'Pioneer Admin Android'}:{})
+ });
  try{
   const access=await getAccessSummary(session.user.id);
   if(!hasMobileAdminAccess(access))throw new HttpError(403,'ADMIN_MOBILE_DENIED','Administrative access is required.');
-  res.json({data:{token:session.token,expiresAt:session.expiresAt,user:session.user,access}});
+  res.json({data:{token:session.token,expiresAt:session.expiresAt,user:session.user,access,...(session.trustedDevice?{trustedDevice:session.trustedDevice}:{})}});
  }catch(error){
+  if(session.trustedDevice)await revokeTrusted(session.user.id,session.trustedDevice.id);
   const auth=await authenticateSessionToken(session.token,'admin_mobile');
   await revokeSession(auth.sessionId,auth.userId,meta(req));
   throw error;
@@ -66,7 +71,7 @@ adminMobileRouter.delete('/account/sessions/:sessionId',async(req,res)=>{await r
 adminMobileRouter.post('/account/sessions/revoke-others',async(req,res)=>res.json({data:{revoked:await revokeOtherSessions(req.auth!.userId,req.auth!.sessionId,meta(req))}}));
 adminMobileRouter.post('/account/password/change',loginRateLimiter,async(req,res)=>{const input=changePasswordSchema.parse(req.body);await changePassword(req.auth!.userId,input.currentPassword,input.newPassword,req.auth!.sessionId,meta(req));res.status(204).end();});
 // MFA management is scoped to the authenticated native administrator's own account.
-// Do not accept web cookies, arbitrary user IDs, or remember-device tokens on mobile.
+// Native device trust is audience-bound; no web cookies or arbitrary user IDs.
 const mfaPassword=z.object({password:z.string().min(1).max(200)});
 const mfaCode=z.string().trim().regex(/^(?:\d{6}|[a-fA-F0-9]{32})$/);
 adminMobileRouter.get('/account/mfa',async(req,res)=>res.json({data:await mfaStatus(req.auth!.userId)}));
