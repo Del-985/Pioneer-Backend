@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,randomBytes} from 'node:crypto';
+import {totp} from '../src/modules/auth/mfa.service.js';
 import test,{after} from 'node:test';
 import type {AddressInfo} from 'node:net';
 import {app} from '../src/app.js';
@@ -46,7 +47,7 @@ test('mobile session isolation, admin eligibility, company scope, revocation and
  assert.equal(logged.headers.get('cache-control'),'private, no-store');
  const {token}=((await logged.json()) as {data:{token:string}}).data;
  assert.match(token,/^[A-Za-z0-9_-]{43}$/);
- const headers={authorization:'Bearer '+token};
+ let headers={authorization:'Bearer '+token};
  assert.equal((await call(mobile+'/me',{headers})).status,200);
  assert.equal((await call('/api/auth/me',{headers})).status,401);
  assert.equal((await call('/api/auth/me',{headers:{cookie:env.SESSION_COOKIE_NAME+'='+token}})).status,401);
@@ -60,6 +61,43 @@ test('mobile session isolation, admin eligibility, company scope, revocation and
  assert.equal((await call(mobile+'/business-units/'+ids.unit+'/customers',{headers})).status,200);
  assert.equal((await call(mobile+'/business-units/'+ids.other+'/customers',{headers})).status,403);
  assert.equal((await call(mobile+'/business-units/'+ids.unit+'/payroll/runs/'+randomUUID()+'/transfer',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'})).status,403);
+ // Native MFA uses the existing enrollment service and invalidates all sessions.
+ const originalMfaFlag=process.env.PIONEER_MFA_ENROLLMENT,originalMfaKey=process.env.PIONEER_MFA_KEY;
+ try{
+  delete process.env.PIONEER_MFA_ENROLLMENT;
+  const status=await call(mobile+'/account/mfa',{headers});
+  assert.equal(status.status,200);assert.equal(status.headers.get('cache-control'),'private, no-store');
+  assert.equal((await status.json() as {data:{enrollmentAvailable:boolean}}).data.enrollmentAvailable,false);
+  const post=(path:string,body:Record<string,string>)=>call(mobile+'/account/mfa'+path,{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body)});
+  assert.equal((await post('/setup',{password})).status,503);
+  assert.equal((await call(mobile+'/account/mfa')).status,401);
+  assert.equal((await call(mobile+'/account/mfa',{headers:{authorization:'Bearer '+web.token}})).status,401);
+  process.env.PIONEER_MFA_KEY=randomBytes(32).toString('hex');
+  process.env.PIONEER_MFA_ENROLLMENT='true';
+  const setup=await post('/setup',{password});assert.equal(setup.status,200);
+  const {setupKey,setupToken}=((await setup.json()) as {data:{setupKey:string;setupToken:string}}).data;
+  assert.match(setupKey,/^[A-Z2-7]{32}$/);
+  const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567',bytes:number[]=[];let bits=0,v=0;
+  for(const c of setupKey){v=(v<<5)|alphabet.indexOf(c);bits+=5;if(bits>=8){bits-=8;bytes.push(v>>bits);v&=(1<<bits)-1;}}
+  const confirm=await post('/confirm',{password,setupToken,otp:totp(Buffer.from(bytes),Math.floor(Date.now()/30000))});
+  assert.equal(confirm.status,200);assert.equal(confirm.headers.get('set-cookie'),null);
+  const {recoveryCodes}=((await confirm.json()) as {data:{recoveryCodes:string[]}}).data;
+  assert.equal(recoveryCodes.length,10);assert.equal(new Set(recoveryCodes).size,10);
+  assert.equal((await call(mobile+'/me',{headers})).status,401);
+  await assert.rejects(authenticateSessionToken(web.token,'web'));
+  await assert.rejects(authenticateSessionToken(scout.token,'scout'));
+  const recovery=await call(mobile+'/session/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:email('manager'),password,otp:recoveryCodes[0]})});
+  assert.equal(recovery.status,200);
+  headers={authorization:'Bearer '+((await recovery.json()) as {data:{token:string}}).data.token};
+  assert.equal((await call(mobile+'/account/mfa/devices',{method:'DELETE',headers})).status,204);
+  assert.equal((await post('/disable',{password,otp:recoveryCodes[1]!})).status,204);
+  assert.equal((await call(mobile+'/me',{headers})).status,401);
+  const again=await sign('manager');assert.equal(again.status,200);
+  headers={authorization:'Bearer '+((await again.json()) as {data:{token:string}}).data.token};
+ }finally{
+  if(originalMfaFlag===undefined)delete process.env.PIONEER_MFA_ENROLLMENT;else process.env.PIONEER_MFA_ENROLLMENT=originalMfaFlag;
+  if(originalMfaKey===undefined)delete process.env.PIONEER_MFA_KEY;else process.env.PIONEER_MFA_KEY=originalMfaKey;
+ }
  await pool.query('DELETE FROM user_role_assignments WHERE user_id=$1',[ids.manager]);
  assert.equal((await call(mobile+'/me',{headers})).status,403);
  assert.equal((await call(mobile+'/session/logout',{method:'POST',headers})).status,204);

@@ -1,4 +1,6 @@
 import { Router, type Request } from 'express';
+import { z } from 'zod';
+import { beginEnrollment, finishEnrollment, disableMfa, mfaStatus, revokeTrusted } from '../auth/mfa.service.js';
 import { HttpError } from '../../lib/http-error.js';
 import { markMobileAuthenticated } from '../../middleware/auth.js';
 import { loginRateLimiter, loginAccountRateLimiter } from '../auth/auth.routes.js';
@@ -63,6 +65,32 @@ adminMobileRouter.get('/account/sessions',async(req,res)=>res.json({data:await l
 adminMobileRouter.delete('/account/sessions/:sessionId',async(req,res)=>{await revokeOwnSession(req.auth!.userId,requireRouteParam(req,'sessionId'),meta(req));res.status(204).end();});
 adminMobileRouter.post('/account/sessions/revoke-others',async(req,res)=>res.json({data:{revoked:await revokeOtherSessions(req.auth!.userId,req.auth!.sessionId,meta(req))}}));
 adminMobileRouter.post('/account/password/change',loginRateLimiter,async(req,res)=>{const input=changePasswordSchema.parse(req.body);await changePassword(req.auth!.userId,input.currentPassword,input.newPassword,req.auth!.sessionId,meta(req));res.status(204).end();});
+// MFA management is scoped to the authenticated native administrator's own account.
+// Do not accept web cookies, arbitrary user IDs, or remember-device tokens on mobile.
+const mfaPassword=z.object({password:z.string().min(1).max(200)});
+const mfaCode=z.string().trim().regex(/^(?:\d{6}|[a-fA-F0-9]{32})$/);
+adminMobileRouter.get('/account/mfa',async(req,res)=>res.json({data:await mfaStatus(req.auth!.userId)}));
+adminMobileRouter.post('/account/mfa/setup',loginRateLimiter,async(req,res)=>{
+ const input=mfaPassword.parse(req.body);
+ res.json({data:await beginEnrollment(req.auth!.userId,input.password)});
+});
+adminMobileRouter.post('/account/mfa/confirm',loginRateLimiter,async(req,res)=>{
+ const input=mfaPassword.extend({setupToken:z.string().min(30).max(1024),otp:z.string().regex(/^\d{6}$/)}).parse(req.body);
+ res.json({data:await finishEnrollment(req.auth!.userId,input.password,input.setupToken,input.otp)});
+});
+adminMobileRouter.post('/account/mfa/disable',loginRateLimiter,async(req,res)=>{
+ const input=mfaPassword.extend({otp:mfaCode}).parse(req.body);
+ await disableMfa(req.auth!.userId,input.password,input.otp);
+ res.status(204).end();
+});
+adminMobileRouter.delete('/account/mfa/devices/:deviceId',async(req,res)=>{
+ await revokeTrusted(req.auth!.userId,z.string().uuid().parse(requireRouteParam(req,'deviceId')));
+ res.status(204).end();
+});
+adminMobileRouter.delete('/account/mfa/devices',async(req,res)=>{
+ await revokeTrusted(req.auth!.userId);
+ res.status(204).end();
+});
 adminMobileRouter.use((req,_res,next)=>{
  if(!allowedMobileOperation(req.method,req.path))return next(new HttpError(403,'ADMIN_MOBILE_OPERATION_DENIED','This operation is not enabled for mobile administration.'));
  next();
