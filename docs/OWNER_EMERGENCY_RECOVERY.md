@@ -1,0 +1,23 @@
+# Owner emergency recovery (design; not enabled)
+
+This is a separate, single-use owner credential for recovery when the enrolled authenticator is unavailable. It is not a login credential or an alternate MFA code. The Android vault passphrase, application signing credentials, database encryption keys and normal MFA recovery codes are separate.
+
+## Provisioning
+
+Pin the sole owner to an immutable user UUID via trusted deployment configuration; do not identify the owner merely by a mutable role or email. Fail closed if the pin is missing or invalid. Initial provisioning must require a verified owner session with fresh password and TOTP, or an explicitly authenticated out-of-band operator procedure for initial setup. Never place a plaintext secret in source, chat, command arguments, logs or deployment configuration. Prefer a randomly generated 256-bit recovery key. If a user-supplied passphrase is permitted, require a unique high-entropy passphrase and use a salted memory-hard password verifier (the existing reviewed scrypt password implementation is a candidate). Store only the verifier in the database, bound to the owner UUID. Keep an offline copy separate from the phone. No fallback/default password.
+
+## Recovery protocol
+
+Use a two-phase ceremony with atomic completion, so interruption before completion cannot consume the only recovery credential and strand the owner. Beginning the ceremony is not a login and does not grant privileges. Require the current account password and emergency credential, apply persistent per-account and per-IP throttles before expensive verification, return generic failures, and issue only a short-lived purpose-bound setup challenge and a fresh server-generated TOTP secret. Do not issue a regular session or allow ordinary API access. Bind the challenge to the owner, current credential generation and current password verifier; expire it within ten minutes. Do not log request bodies, recovery credentials, setup secrets or tokens.
+
+Completion requires the same current credentials, an unexpired challenge, a new distinct account password, proof of possession of the new TOTP secret, and a new independently generated offline recovery credential (or a high-entropy replacement passphrase entered through a secure owner-only form). Confirm possession of the replacement before committing, rather than displaying the only copy after an irreversible commit.
+
+In one database transaction lock the owner user row and recovery record; recheck identity, status, credential generation and challenge; consume the original emergency verifier, rotate the password and MFA secret, replace the emergency verifier, invalidate pending recovery challenges and password reset tokens, delete existing trusted devices and ordinary MFA recovery codes, revoke every owner session across web, Scout, Admin Mobile and employee audiences, and persist the security audit event plus a non-secret notification outbox event. Roll back all changes on any failure. Concurrent completions and replay must fail. Require a fresh normal login with the new password and TOTP; do not issue a session from recovery. The new TOTP confirmation step must not be reusable for login.
+
+Owner-specific policy must prevent ordinary MFA recovery codes, trusted-device tokens or MFA disable from circumventing this ceremony once owner enforcement is enabled. Keep ordinary management recovery distinct. Audit all paths including password resets and role/identity mutation; serialize them consistently with recovery, invalidate stale credentials and prevent race conditions. Never weaken existing MFA during rollout. Existing staff and business data remain unaffected; no automatic infrastructure-wide key rotation.
+
+## Release gates
+
+Backend implementation, migration and Admin web recovery UI are required; the recovery UI must work without a functioning phone authenticator. Use a disposable staging owner first. Verify single-use and concurrent submissions, interrupted recovery, wrong password/key/OTP, challenge expiry, no regular session issuance, all audience revocation, stale password-reset tokens, trusted-device and ordinary recovery-code bypass prevention, owner-only pinning, throttling, notifications, and absence of secret values in logs. Check all sign-in clients and signed Android enrollment. Document and test an independent secure operator recovery procedure for loss of both the normal password and emergency credential. Do not enable mandatory owner MFA or production recovery until staging tests pass and the owner has safely provisioned and verified the offline recovery credential.
+
+This document does not introduce any endpoint, migration, deployed feature flag, credential, or production security change.
