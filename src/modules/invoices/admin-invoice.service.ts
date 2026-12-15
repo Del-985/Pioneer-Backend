@@ -34,8 +34,8 @@ function calculateLines(lines: LineInput[]) {
 async function validateCustomer(client: PoolClient, businessUnitId: string, customerId: string) {
   const result = await client.query('SELECT 1 FROM customers WHERE id=$1 AND business_unit_id=$2', [customerId, businessUnitId]);
   if (!result.rows[0]) throw new HttpError(400, 'INVALID_CUSTOMER', 'Customer does not belong to this business unit.');
-  const completed=await client.query("SELECT id FROM estimates WHERE business_unit_id=$1 AND customer_id=$2 AND status='completed' ORDER BY id LIMIT 1 FOR SHARE",[businessUnitId,customerId]);
-  if(!completed.rows[0])throw new HttpError(409,'COMPLETED_ESTIMATE_REQUIRED','This customer must have a completed estimate before an invoice can be created.');
+  const completed=await client.query("SELECT e.id FROM estimates e JOIN work_orders w ON w.estimate_id=e.id AND w.business_unit_id=e.business_unit_id AND w.customer_id=e.customer_id JOIN schedule_entries s ON s.id=w.schedule_entry_id AND s.business_unit_id=e.business_unit_id AND s.customer_id=e.customer_id WHERE e.business_unit_id=$1 AND e.customer_id=$2 AND e.status IN ('accepted','completed') AND w.status IN ('scheduled','in_progress','completed') AND s.status IN ('scheduled','in_progress','completed') AND (s.ends_at IS NULL OR s.ends_at>s.starts_at) ORDER BY e.id,w.id LIMIT 1 FOR SHARE OF e,w,s",[businessUnitId,customerId]);
+  if(!completed.rows[0])throw new HttpError(409,'COMPLETED_ESTIMATE_REQUIRED','This customer must have an accepted and scheduled estimate before an invoice can be created.');
 }
 async function validateWorkOrder(client: PoolClient, businessUnitId: string, workOrderId: string | null | undefined) {
   if (!workOrderId) return;

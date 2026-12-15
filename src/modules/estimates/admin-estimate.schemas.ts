@@ -31,3 +31,9 @@ export const updateEstimateSchema=z.object({
   notes:z.string().trim().max(5000).nullable().optional(),
   lines:z.array(lineSchema).min(1).max(200).optional(),
 }).refine(v=>Object.keys(v).length>0,{message:'At least one field is required.'});
+
+export const scheduleEstimateSchema=z.object({
+  startsAt:z.string().datetime(),
+  endsAt:z.string().datetime(),
+  title:z.string().trim().min(1).max(200),
+}).refine(v=>Date.parse(v.endsAt)>Date.parse(v.startsAt),{message:'End must be after start.',path:['endsAt']});

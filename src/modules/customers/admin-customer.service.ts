@@ -82,7 +82,7 @@ export async function listCustomers(
          OR COALESCE(email::text, '') ILIKE '%' || $3 || '%'
          OR COALESCE(phone, '') ILIKE '%' || $3 || '%'
        )
-       AND (NOT $6::boolean OR EXISTS (SELECT 1 FROM estimates e WHERE e.customer_id=customers.id AND e.business_unit_id=customers.business_unit_id AND e.status='completed'))
+       AND (NOT $6::boolean OR EXISTS (SELECT 1 FROM estimate_lifecycle e WHERE e.customer_id=customers.id AND e.business_unit_id=customers.business_unit_id AND e.effective_status='completed'))
      ORDER BY display_name ASC,id ASC
      LIMIT $4 OFFSET $5`,
     [businessUnitId, query.status ?? null, query.search || null, query.limit, query.offset,query.hasCompletedEstimate==='true']

@@ -21,6 +21,8 @@ after(async()=>{
   await pool.query('DELETE FROM user_sessions WHERE user_id=ANY($1::uuid[])',[[ids.manager,ids.worker]]);
   await pool.query('DELETE FROM users WHERE id=ANY($1::uuid[])',[[ids.manager,ids.worker]]);
   await pool.query('DELETE FROM invoices WHERE business_unit_id=ANY($1::uuid[])',[[ids.unit,ids.other]]);
+  await pool.query('DELETE FROM work_orders WHERE business_unit_id=ANY($1::uuid[])',[[ids.unit,ids.other]]);
+  await pool.query('DELETE FROM schedule_entries WHERE business_unit_id=ANY($1::uuid[])',[[ids.unit,ids.other]]);
   await pool.query('DELETE FROM estimates WHERE business_unit_id=ANY($1::uuid[])',[[ids.unit,ids.other]]);
   await pool.query('DELETE FROM customers WHERE business_unit_id=ANY($1::uuid[])',[[ids.unit,ids.other]]);
   await pool.query('DELETE FROM business_units WHERE id=ANY($1::uuid[])',[[ids.unit,ids.other]]);
@@ -77,11 +79,28 @@ test('mobile session isolation, admin eligibility, company scope, revocation and
  assert.equal((await mark('accepted')).status,200);
  assert.equal((await invoice(customer,'NO-ACCEPTED')).status,409);
  assert.deepEqual((await (await eligible()).json() as {data:unknown[]}).data,[]);
- assert.equal((await mark('completed')).status,200);
+ assert.equal((await mark('completed')).status,409);
+ const schedule=(startsAt='2030-01-02T14:00:00.000Z',endsAt='2030-01-02T16:00:00.000Z')=>call(sales+'/estimates/'+estimate+'/schedule',{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({startsAt,endsAt,title:'Fixture work'})});
+ const booked=await schedule();assert.equal(booked.status,200);
+ const booking=(await booked.json() as {data:{status:string;workOrderId:string;scheduleEntryId:string}}).data;
+ assert.equal(booking.status,'completed');assert.ok(booking.workOrderId&&booking.scheduleEntryId);
+ const duplicate=await schedule();assert.equal(duplicate.status,200);
+ assert.equal((await duplicate.json() as {data:{workOrderId:string}}).data.workOrderId,booking.workOrderId);
+ assert.equal((await pool.query('SELECT count(*)::int AS n FROM work_orders WHERE estimate_id=$1',[estimate])).rows[0]?.n,1);
+ assert.equal((await schedule('2030-01-03T14:00:00.000Z','2030-01-03T16:00:00.000Z')).status,409);
  const list=await eligible();assert.equal(list.status,200);
  assert.deepEqual((await list.json() as {data:{id:string}[]}).data.map(r=>r.id),[customer]);
  assert.equal((await invoice(otherCustomer,'NO-OTHER-CUSTOMER')).status,409);
  assert.equal((await invoice(customer,'YES-COMPLETED')).status,201);
+ await pool.query("UPDATE schedule_entries SET status='cancelled' WHERE id=$1",[booking.scheduleEntryId]);
+ const reopened=await call(sales+'/estimates/'+estimate,{headers});
+ assert.equal((await reopened.json() as {data:{status:string}}).data.status,'accepted');
+ assert.equal((await invoice(customer,'NO-CANCELLED-BOOKING')).status,409);
+ assert.deepEqual((await (await eligible()).json() as {data:unknown[]}).data,[]);
+ const rescheduled=await schedule('2030-01-03T14:00:00.000Z','2030-01-03T16:00:00.000Z');
+ assert.equal(rescheduled.status,200);
+ const next=(await rescheduled.json() as {data:{status:string;workOrderId:string;scheduleEntryId:string}}).data;
+ assert.equal(next.status,'completed');assert.equal(next.workOrderId,booking.workOrderId);assert.notEqual(next.scheduleEntryId,booking.scheduleEntryId);
  assert.equal((await mark('void')).status,200);
  assert.equal((await invoice(customer,'NO-VOID')).status,409);
  // Native MFA uses the existing enrollment service and invalidates all sessions.
