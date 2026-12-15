@@ -1,3 +1,4 @@
+import { nextDocumentNumber } from '../../lib/document-number.js';
 import type { PoolClient } from 'pg';
 import type { z } from 'zod';
 import { pool } from '../../db/pool.js';
@@ -60,13 +61,14 @@ export async function createEstimate(userId:string,businessUnitId:string,input:C
   const {calculated,subtotal}=calculateLines(input.lines); const total=subtotal+input.taxCents;
   const client=await pool.connect();
   try{await client.query('BEGIN');await validateCustomer(client,businessUnitId,input.customerId);
+    const estimateNumber=await nextDocumentNumber(client,businessUnitId,'estimate');
     const result=await client.query<{id:string}>(
       `INSERT INTO estimates (business_unit_id,customer_id,estimate_number,currency,subtotal_cents,tax_cents,total_cents,valid_until,notes,created_by_user_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-      [businessUnitId,input.customerId,input.estimateNumber,input.currency,subtotal,input.taxCents,total,input.validUntil??null,input.notes??null,userId]);
+      [businessUnitId,input.customerId,estimateNumber,input.currency,subtotal,input.taxCents,total,input.validUntil??null,input.notes??null,userId]);
     const id=result.rows[0]?.id; if(!id) throw new HttpError(500,'ESTIMATE_CREATE_FAILED','Estimate could not be created.');
     for(const line of calculated){await client.query(`INSERT INTO estimate_lines (estimate_id,position,description,quantity,unit_price_cents,line_total_cents) VALUES ($1,$2,$3,$4,$5,$6)`,[id,line.position,line.description,line.quantity,line.unitPriceCents,line.lineTotalCents]);}
-    await client.query('COMMIT'); await writeAuditEvent({actorUserId:userId,businessUnitId,action:'estimate.created',resourceType:'estimate',resourceId:id,metadata:{estimateNumber:input.estimateNumber,totalCents:total}}); return loadEstimate(businessUnitId,id);
+    await client.query('COMMIT'); await writeAuditEvent({actorUserId:userId,businessUnitId,action:'estimate.created',resourceType:'estimate',resourceId:id,metadata:{estimateNumber,totalCents:total}}); return loadEstimate(businessUnitId,id);
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }
 

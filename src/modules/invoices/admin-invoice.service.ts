@@ -1,3 +1,4 @@
+import { nextDocumentNumber } from '../../lib/document-number.js';
 import type { PoolClient } from 'pg';
 import type { z } from 'zod';
 import { pool } from '../../db/pool.js';
@@ -67,9 +68,10 @@ export async function getInvoice(userId:string,businessUnitId:string,invoiceId:s
 export async function createInvoice(userId:string,businessUnitId:string,input:CreateInput){
   await assertBusinessUnitPermission(userId,businessUnitId,'invoices.write'); const {calculated,subtotal}=calculateLines(input.lines); const total=subtotal+input.taxCents;
   const client=await pool.connect(); try{await client.query('BEGIN');await validateCustomer(client,businessUnitId,input.customerId);await validateWorkOrder(client,businessUnitId,input.workOrderId,input.customerId);
-    const result=await client.query<{id:string}>(`INSERT INTO invoices (business_unit_id,customer_id,work_order_id,invoice_number,currency,subtotal_cents,tax_cents,total_cents,issued_at,due_at,notes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,[businessUnitId,input.customerId,input.workOrderId??null,input.invoiceNumber,input.currency,subtotal,input.taxCents,total,input.issuedAt??null,input.dueAt??null,input.notes??null]);
+    const invoiceNumber=await nextDocumentNumber(client,businessUnitId,'invoice');
+    const result=await client.query<{id:string}>(`INSERT INTO invoices (business_unit_id,customer_id,work_order_id,invoice_number,currency,subtotal_cents,tax_cents,total_cents,issued_at,due_at,notes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,[businessUnitId,input.customerId,input.workOrderId??null,invoiceNumber,input.currency,subtotal,input.taxCents,total,input.issuedAt??null,input.dueAt??null,input.notes??null]);
     const id=result.rows[0]?.id;if(!id)throw new HttpError(500,'INVOICE_CREATE_FAILED','Invoice could not be created.');for(const line of calculated){await client.query(`INSERT INTO invoice_lines (invoice_id,position,description,quantity,unit_price_cents,line_total_cents) VALUES ($1,$2,$3,$4,$5,$6)`,[id,line.position,line.description,line.quantity,line.unitPriceCents,line.lineTotalCents]);}
-    await client.query('COMMIT');await writeAuditEvent({actorUserId:userId,businessUnitId,action:'invoice.created',resourceType:'invoice',resourceId:id,metadata:{invoiceNumber:input.invoiceNumber,totalCents:total}});return load(businessUnitId,id);
+    await client.query('COMMIT');await writeAuditEvent({actorUserId:userId,businessUnitId,action:'invoice.created',resourceType:'invoice',resourceId:id,metadata:{invoiceNumber,totalCents:total}});return load(businessUnitId,id);
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }
 
@@ -110,15 +112,11 @@ export async function convertEstimateToDraftInvoice(userId:string,businessUnitId
     if(prior)throw new HttpError(409,'ESTIMATE_JOB_ALREADY_INVOICED','A linked job already has an invoice. Review it in Invoices before creating another.');
     const amounts=(await client.query<{count:number;subtotal:string}>('SELECT count(*)::int AS count,COALESCE(sum(line_total_cents),0)::text AS subtotal FROM estimate_lines WHERE estimate_id=$1',[estimateId])).rows[0]!;
     if(amounts.count<1||amounts.count>200||BigInt(amounts.subtotal)!==BigInt(estimate.subtotal_cents)||BigInt(estimate.subtotal_cents)+BigInt(estimate.tax_cents)!==BigInt(estimate.total_cents)||BigInt(estimate.total_cents)>BigInt(Number.MAX_SAFE_INTEGER))throw new HttpError(409,'ESTIMATE_TOTALS_INVALID','The estimate totals must be reviewed before invoicing.');
-    let id:string|undefined;
-    for(let attempt=0;attempt<20&&!id;attempt++){
-      const sequence=(await client.query<{number:string;year:string}>("SELECT nextval('invoice_auto_number_seq')::text AS number,to_char(CURRENT_DATE,'YYYY') AS year")).rows[0]!;
-      const invoiceNumber='INV-'+sequence.year+'-'+sequence.number.padStart(6,'0');
-      id=(await client.query<{id:string}>(`INSERT INTO invoices (business_unit_id,customer_id,estimate_id,work_order_id,invoice_number,currency,status,subtotal_cents,tax_cents,total_cents,notes)
-        VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10) ON CONFLICT(business_unit_id,invoice_number) DO NOTHING RETURNING id`,
-        [businessUnitId,estimate.customer_id,estimateId,job.id,invoiceNumber,estimate.currency,estimate.subtotal_cents,estimate.tax_cents,estimate.total_cents,estimate.notes])).rows[0]?.id;
-    }
-    if(!id)throw new HttpError(409,'INVOICE_NUMBER_UNAVAILABLE','An automatic invoice number could not be reserved.');
+    const invoiceNumber=await nextDocumentNumber(client,businessUnitId,'invoice');
+    const id=(await client.query<{id:string}>(`INSERT INTO invoices (business_unit_id,customer_id,estimate_id,work_order_id,invoice_number,currency,status,subtotal_cents,tax_cents,total_cents,notes)
+      VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10) RETURNING id`,
+      [businessUnitId,estimate.customer_id,estimateId,job.id,invoiceNumber,estimate.currency,estimate.subtotal_cents,estimate.tax_cents,estimate.total_cents,estimate.notes])).rows[0]?.id;
+    if(!id)throw new HttpError(500,'INVOICE_CREATE_FAILED','Invoice could not be created.');
     await client.query(`INSERT INTO invoice_lines(invoice_id,position,description,quantity,unit_price_cents,line_total_cents)
       SELECT $1,position,description,quantity,unit_price_cents,line_total_cents FROM estimate_lines WHERE estimate_id=$2 ORDER BY position,id`,[id,estimateId]);
     await client.query(`INSERT INTO audit_log(actor_user_id,business_unit_id,action,resource_type,resource_id,metadata)

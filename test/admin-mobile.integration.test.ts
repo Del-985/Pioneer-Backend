@@ -71,7 +71,16 @@ test('mobile session isolation, admin eligibility, company scope, revocation and
  await pool.query("INSERT INTO customers(id,business_unit_id,display_name) VALUES($1,$3,'Invoice eligible fixture'),($2,$3,'Invoice ineligible fixture')",[customer,otherCustomer,ids.unit]);
  await pool.query("INSERT INTO estimates(id,business_unit_id,customer_id,estimate_number,status) VALUES($1,$2,$3,'ELIGIBILITY-TEST','draft')",[estimate,ids.unit,customer]);
  const sales=mobile+'/business-units/'+ids.unit;
- const invoice=(id:string,number:string)=>call(sales+'/invoices',{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({customerId:id,invoiceNumber:number,lines:[{description:'Test service',quantity:1,unitPriceCents:1000}]})});
+ const createEstimateNumbered=(number?:string)=>call(sales+'/estimates',{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({customerId:customer,...(number?{estimateNumber:number}:{}),lines:[{description:'Number test',quantity:1,unitPriceCents:100}]})});
+ const firstEstimate=await createEstimateNumbered();assert.equal(firstEstimate.status,201);
+ assert.equal((await firstEstimate.json() as {data:{estimateNumber:string}}).data.estimateNumber,'E-0001');
+ const parallel=await Promise.all([createEstimateNumbered('LEGACY-CLIENT'),createEstimateNumbered()]);
+ const numbers:string[]=[];for(const response of parallel){assert.equal(response.status,201);numbers.push((await response.json() as {data:{estimateNumber:string}}).data.estimateNumber);}
+ assert.deepEqual(numbers.sort(),['E-0002','E-0003']);
+ await pool.query("INSERT INTO estimates(business_unit_id,customer_id,estimate_number) VALUES($1,$2,'E-9999')",[ids.unit,customer]);
+ const beyond=await createEstimateNumbered();assert.equal(beyond.status,201);
+ assert.equal((await beyond.json() as {data:{estimateNumber:string}}).data.estimateNumber,'E-10000');
+ const invoice=(id:string,number?:string)=>call(sales+'/invoices',{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({customerId:id,invoiceNumber:number,lines:[{description:'Test service',quantity:1,unitPriceCents:1000}]})});
  const mark=(status:string)=>call(sales+'/estimates/'+estimate,{method:'PATCH',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({status})});
  const eligible=()=>call(sales+'/customers?hasCompletedEstimate=true',{headers});
  const convert=()=>call(sales+'/estimates/'+estimate+'/invoice',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'});
@@ -96,16 +105,19 @@ test('mobile session isolation, admin eligibility, company scope, revocation and
  const list=await eligible();assert.equal(list.status,200);
  assert.deepEqual((await list.json() as {data:{id:string}[]}).data.map(r=>r.id),[customer]);
  assert.equal((await invoice(otherCustomer,'NO-OTHER-CUSTOMER')).status,409);
- assert.equal((await invoice(customer,'YES-COMPLETED')).status,201);
+ const manual=await invoice(customer);assert.equal(manual.status,201);
+ assert.equal((await manual.json() as {data:{invoiceNumber:string}}).data.invoiceNumber,'I-0001');
  const conversion=await convert();assert.equal(conversion.status,201);
  type Converted={id:string;estimateId:string;estimateNumber:string;customerId:string;workOrderId:string;invoiceNumber:string;status:string;subtotalCents:number;taxCents:number;totalCents:number;amountPaidCents:number;issuedAt:string|null;dueAt:string|null;notes:string|null;lines:{description:string;quantity:number;unitPriceCents:number;lineTotalCents:number}[]};
  const first=(await conversion.json() as {data:{created:boolean;invoice:Converted}}).data;
  assert.equal(first.created,true);const draft=first.invoice;
  assert.equal(draft.estimateId,estimate);assert.equal(draft.estimateNumber,'ELIGIBILITY-TEST');assert.equal(draft.customerId,customer);assert.equal(draft.workOrderId,booking.workOrderId);
- assert.match(draft.invoiceNumber,/^INV-\d{4}-\d{6,}$/);assert.equal(draft.status,'draft');assert.equal(draft.subtotalCents,11234);assert.equal(draft.taxCents,750);assert.equal(draft.totalCents,11984);assert.equal(draft.amountPaidCents,0);assert.equal(draft.issuedAt,null);assert.equal(draft.dueAt,null);assert.equal(draft.notes,'Approved scope');
+ assert.equal(draft.invoiceNumber,'I-0002');assert.equal(draft.status,'draft');assert.equal(draft.subtotalCents,11234);assert.equal(draft.taxCents,750);assert.equal(draft.totalCents,11984);assert.equal(draft.amountPaidCents,0);assert.equal(draft.issuedAt,null);assert.equal(draft.dueAt,null);assert.equal(draft.notes,'Approved scope');
  assert.deepEqual(draft.lines.map(l=>[l.description,l.quantity,l.unitPriceCents,l.lineTotalCents]),[['Service',2,5000,10000],['Materials',1,1234,1234],['Complimentary cleanup',1,0,0]]);
  const retries=await Promise.all([convert(),convert()]);for(const response of retries){assert.equal(response.status,200);const repeated=(await response.json() as {data:{created:boolean;invoice:Converted}}).data;assert.equal(repeated.created,false);assert.equal(repeated.invoice.id,draft.id);}
  assert.equal((await pool.query('SELECT count(*)::int AS n FROM invoices WHERE estimate_id=$1',[estimate])).rows[0]?.n,1);
+ const manualAgain=await invoice(customer,'IGNORED-LEGACY-NUMBER');assert.equal(manualAgain.status,201);
+ assert.equal((await manualAgain.json() as {data:{invoiceNumber:string}}).data.invoiceNumber,'I-0003');
  assert.equal((await call(mobile+'/business-units/'+ids.other+'/estimates/'+estimate+'/invoice',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'})).status,403);
  await pool.query("UPDATE schedule_entries SET status='cancelled' WHERE id=$1",[booking.scheduleEntryId]);
  const reopened=await call(sales+'/estimates/'+estimate,{headers});

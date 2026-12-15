@@ -17,7 +17,8 @@ export const invoiceListQuerySchema = paginationQuerySchema.extend({
 export const createInvoiceSchema = z.object({
   customerId: z.string().uuid(),
   workOrderId: z.string().uuid().nullable().optional(),
-  invoiceNumber: z.string().trim().min(1).max(80),
+  // Older clients may send a number; the server assigns the actual identifier.
+  invoiceNumber:z.string().trim().max(80).optional(),
   currency: z.string().trim().length(3).transform((v) => v.toUpperCase()).default('USD'),
   taxCents: z.coerce.number().int().min(0).default(0),
   issuedAt: z.string().datetime().nullable().optional(),
