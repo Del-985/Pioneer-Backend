@@ -22,7 +22,7 @@ const reads=[
 ];
 const writes:Record<string,RegExp[]>={
  POST:[exact('/users'),exact('/users/'+uuid+'/role-assignments'),exact('/users/'+uuid+'/security/(password-reset|sessions/revoke-all)'),exact('/sites/'+slug+'/pages'),
- exact(unit+'/(estimates|invoices|payments)'),exact(unit+'/estimates/'+uuid+'/schedule'),exact(unit+'/customer-portal/availability'),
+ exact(unit+'/(estimates|invoices|payments)'),exact(unit+'/estimates/'+uuid+'/(schedule|invoice)'),exact(unit+'/customer-portal/availability'),
  exact(unit+'/forms/upload-intent'),exact(unit+'/forms/'+uuid+'/(content|complete)'),
  exact(unit+'/payroll/(adjustments|native/deductions|tax/elections|tax/external-records|filings)'),
  exact(unit+'/payroll/adjustments/'+uuid+'/(approve|void|post|reverse)'),

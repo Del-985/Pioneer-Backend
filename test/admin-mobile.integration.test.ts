@@ -74,9 +74,14 @@ test('mobile session isolation, admin eligibility, company scope, revocation and
  const invoice=(id:string,number:string)=>call(sales+'/invoices',{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({customerId:id,invoiceNumber:number,lines:[{description:'Test service',quantity:1,unitPriceCents:1000}]})});
  const mark=(status:string)=>call(sales+'/estimates/'+estimate,{method:'PATCH',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({status})});
  const eligible=()=>call(sales+'/customers?hasCompletedEstimate=true',{headers});
+ const convert=()=>call(sales+'/estimates/'+estimate+'/invoice',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'});
+ assert.equal((await convert()).status,409);
+ await pool.query("UPDATE estimates SET subtotal_cents=11234,tax_cents=750,total_cents=11984,notes='Approved scope' WHERE id=$1",[estimate]);
+ await pool.query("INSERT INTO estimate_lines(estimate_id,position,description,quantity,unit_price_cents,line_total_cents) VALUES($1,0,'Service',2,5000,10000),($1,1,'Materials',1,1234,1234),($1,2,'Complimentary cleanup',1,0,0)",[estimate]);
  assert.equal((await invoice(customer,'NO-DRAFT')).status,409);
  assert.equal((await mark('completed')).status,409);
  assert.equal((await mark('accepted')).status,200);
+ assert.equal((await convert()).status,409);
  assert.equal((await invoice(customer,'NO-ACCEPTED')).status,409);
  assert.deepEqual((await (await eligible()).json() as {data:unknown[]}).data,[]);
  assert.equal((await mark('completed')).status,409);
@@ -92,6 +97,16 @@ test('mobile session isolation, admin eligibility, company scope, revocation and
  assert.deepEqual((await list.json() as {data:{id:string}[]}).data.map(r=>r.id),[customer]);
  assert.equal((await invoice(otherCustomer,'NO-OTHER-CUSTOMER')).status,409);
  assert.equal((await invoice(customer,'YES-COMPLETED')).status,201);
+ const conversion=await convert();assert.equal(conversion.status,201);
+ type Converted={id:string;estimateId:string;estimateNumber:string;customerId:string;workOrderId:string;invoiceNumber:string;status:string;subtotalCents:number;taxCents:number;totalCents:number;amountPaidCents:number;issuedAt:string|null;dueAt:string|null;notes:string|null;lines:{description:string;quantity:number;unitPriceCents:number;lineTotalCents:number}[]};
+ const first=(await conversion.json() as {data:{created:boolean;invoice:Converted}}).data;
+ assert.equal(first.created,true);const draft=first.invoice;
+ assert.equal(draft.estimateId,estimate);assert.equal(draft.estimateNumber,'ELIGIBILITY-TEST');assert.equal(draft.customerId,customer);assert.equal(draft.workOrderId,booking.workOrderId);
+ assert.match(draft.invoiceNumber,/^INV-\d{4}-\d{6,}$/);assert.equal(draft.status,'draft');assert.equal(draft.subtotalCents,11234);assert.equal(draft.taxCents,750);assert.equal(draft.totalCents,11984);assert.equal(draft.amountPaidCents,0);assert.equal(draft.issuedAt,null);assert.equal(draft.dueAt,null);assert.equal(draft.notes,'Approved scope');
+ assert.deepEqual(draft.lines.map(l=>[l.description,l.quantity,l.unitPriceCents,l.lineTotalCents]),[['Service',2,5000,10000],['Materials',1,1234,1234],['Complimentary cleanup',1,0,0]]);
+ const retries=await Promise.all([convert(),convert()]);for(const response of retries){assert.equal(response.status,200);const repeated=(await response.json() as {data:{created:boolean;invoice:Converted}}).data;assert.equal(repeated.created,false);assert.equal(repeated.invoice.id,draft.id);}
+ assert.equal((await pool.query('SELECT count(*)::int AS n FROM invoices WHERE estimate_id=$1',[estimate])).rows[0]?.n,1);
+ assert.equal((await call(mobile+'/business-units/'+ids.other+'/estimates/'+estimate+'/invoice',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'})).status,403);
  await pool.query("UPDATE schedule_entries SET status='cancelled' WHERE id=$1",[booking.scheduleEntryId]);
  const reopened=await call(sales+'/estimates/'+estimate,{headers});
  assert.equal((await reopened.json() as {data:{status:string}}).data.status,'accepted');

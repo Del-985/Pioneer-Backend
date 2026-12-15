@@ -10,6 +10,8 @@ test('only enumerated native operations are enabled',()=>{
  assert.equal(allowedMobileOperation('POST',unit+'/field/time/clock/22222222-2222-4222-8222-222222222222/approve'),false);
  assert.ok(allowedMobileOperation('POST',unit+'/customers'));
  assert.ok(allowedMobileOperation('POST',unit+'/estimates/22222222-2222-4222-8222-222222222222/schedule'));
+ assert.ok(allowedMobileOperation('POST',unit+'/estimates/22222222-2222-4222-8222-222222222222/invoice'));
+ assert.equal(allowedMobileOperation('POST',unit+'/estimates/anything/invoice'),false);
  assert.equal(allowedMobileOperation('POST',unit+'/estimates/not-a-uuid/schedule'),false);
  assert.ok(allowedMobileOperation('GET','/reporting/consolidated'));
  assert.ok(allowedMobileOperation('PUT','/sites/outdoor-services/profile'));
