@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { paginationQuerySchema } from '../../lib/pagination.js';
 
-const estimateStatus = z.enum(['draft','sent','accepted','rejected','expired','void']);
+const estimateStatus = z.enum(['draft','sent','accepted','completed','rejected','expired','void']);
 const lineSchema = z.object({
   description:z.string().trim().min(1).max(1000),
   quantity:z.coerce.number().positive().max(1_000_000),

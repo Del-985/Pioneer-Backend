@@ -67,6 +67,7 @@ export async function listCustomers(
   query: CustomerListQuery
 ) {
   await assertBusinessUnitPermission(userId, businessUnitId, 'customers.read');
+  if(query.hasCompletedEstimate)await assertBusinessUnitPermission(userId,businessUnitId,'invoices.write');
 
   const result = await pool.query<CustomerRow>(
     `SELECT ${customerColumns}
@@ -81,9 +82,10 @@ export async function listCustomers(
          OR COALESCE(email::text, '') ILIKE '%' || $3 || '%'
          OR COALESCE(phone, '') ILIKE '%' || $3 || '%'
        )
-     ORDER BY display_name ASC
+       AND (NOT $6::boolean OR EXISTS (SELECT 1 FROM estimates e WHERE e.customer_id=customers.id AND e.business_unit_id=customers.business_unit_id AND e.status='completed'))
+     ORDER BY display_name ASC,id ASC
      LIMIT $4 OFFSET $5`,
-    [businessUnitId, query.status ?? null, query.search || null, query.limit, query.offset]
+    [businessUnitId, query.status ?? null, query.search || null, query.limit, query.offset,query.hasCompletedEstimate==='true']
   );
 
   return result.rows.map(mapCustomer);

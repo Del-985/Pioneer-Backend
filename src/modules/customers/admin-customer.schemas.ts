@@ -5,6 +5,7 @@ const optionalText = (max: number) => z.string().trim().max(max).nullable().opti
 export const customerListQuerySchema = z.object({
   status: z.enum(['active', 'inactive']).optional(),
   search: z.string().trim().max(160).optional(),
+  hasCompletedEstimate: z.literal('true').optional(),
   limit: z.coerce.number().int().min(1).max(200).default(100),
   offset: z.coerce.number().int().min(0).default(0),
 });

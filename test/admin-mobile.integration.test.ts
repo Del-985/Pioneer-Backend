@@ -20,6 +20,9 @@ after(async()=>{
  try{
   await pool.query('DELETE FROM user_sessions WHERE user_id=ANY($1::uuid[])',[[ids.manager,ids.worker]]);
   await pool.query('DELETE FROM users WHERE id=ANY($1::uuid[])',[[ids.manager,ids.worker]]);
+  await pool.query('DELETE FROM invoices WHERE business_unit_id=ANY($1::uuid[])',[[ids.unit,ids.other]]);
+  await pool.query('DELETE FROM estimates WHERE business_unit_id=ANY($1::uuid[])',[[ids.unit,ids.other]]);
+  await pool.query('DELETE FROM customers WHERE business_unit_id=ANY($1::uuid[])',[[ids.unit,ids.other]]);
   await pool.query('DELETE FROM business_units WHERE id=ANY($1::uuid[])',[[ids.unit,ids.other]]);
   await pool.query('DELETE FROM legal_entities WHERE id=$1',[ids.entity]);
  }finally{await pool.end();}
@@ -61,6 +64,26 @@ test('mobile session isolation, admin eligibility, company scope, revocation and
  assert.equal((await call(mobile+'/business-units/'+ids.unit+'/customers',{headers})).status,200);
  assert.equal((await call(mobile+'/business-units/'+ids.other+'/customers',{headers})).status,403);
  assert.equal((await call(mobile+'/business-units/'+ids.unit+'/payroll/runs/'+randomUUID()+'/transfer',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'})).status,403);
+ // Invoice eligibility is a backend rule, not merely a picker filter.
+ const customer=randomUUID(),otherCustomer=randomUUID(),estimate=randomUUID();
+ await pool.query("INSERT INTO customers(id,business_unit_id,display_name) VALUES($1,$3,'Invoice eligible fixture'),($2,$3,'Invoice ineligible fixture')",[customer,otherCustomer,ids.unit]);
+ await pool.query("INSERT INTO estimates(id,business_unit_id,customer_id,estimate_number,status) VALUES($1,$2,$3,'ELIGIBILITY-TEST','draft')",[estimate,ids.unit,customer]);
+ const sales=mobile+'/business-units/'+ids.unit;
+ const invoice=(id:string,number:string)=>call(sales+'/invoices',{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({customerId:id,invoiceNumber:number,lines:[{description:'Test service',quantity:1,unitPriceCents:1000}]})});
+ const mark=(status:string)=>call(sales+'/estimates/'+estimate,{method:'PATCH',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({status})});
+ const eligible=()=>call(sales+'/customers?hasCompletedEstimate=true',{headers});
+ assert.equal((await invoice(customer,'NO-DRAFT')).status,409);
+ assert.equal((await mark('completed')).status,409);
+ assert.equal((await mark('accepted')).status,200);
+ assert.equal((await invoice(customer,'NO-ACCEPTED')).status,409);
+ assert.deepEqual((await (await eligible()).json() as {data:unknown[]}).data,[]);
+ assert.equal((await mark('completed')).status,200);
+ const list=await eligible();assert.equal(list.status,200);
+ assert.deepEqual((await list.json() as {data:{id:string}[]}).data.map(r=>r.id),[customer]);
+ assert.equal((await invoice(otherCustomer,'NO-OTHER-CUSTOMER')).status,409);
+ assert.equal((await invoice(customer,'YES-COMPLETED')).status,201);
+ assert.equal((await mark('void')).status,200);
+ assert.equal((await invoice(customer,'NO-VOID')).status,409);
  // Native MFA uses the existing enrollment service and invalidates all sessions.
  const originalMfaFlag=process.env.PIONEER_MFA_ENROLLMENT,originalMfaKey=process.env.PIONEER_MFA_KEY;
  try{

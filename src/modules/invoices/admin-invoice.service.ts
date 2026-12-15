@@ -34,6 +34,8 @@ function calculateLines(lines: LineInput[]) {
 async function validateCustomer(client: PoolClient, businessUnitId: string, customerId: string) {
   const result = await client.query('SELECT 1 FROM customers WHERE id=$1 AND business_unit_id=$2', [customerId, businessUnitId]);
   if (!result.rows[0]) throw new HttpError(400, 'INVALID_CUSTOMER', 'Customer does not belong to this business unit.');
+  const completed=await client.query("SELECT id FROM estimates WHERE business_unit_id=$1 AND customer_id=$2 AND status='completed' ORDER BY id LIMIT 1 FOR SHARE",[businessUnitId,customerId]);
+  if(!completed.rows[0])throw new HttpError(409,'COMPLETED_ESTIMATE_REQUIRED','This customer must have a completed estimate before an invoice can be created.');
 }
 async function validateWorkOrder(client: PoolClient, businessUnitId: string, workOrderId: string | null | undefined) {
   if (!workOrderId) return;

@@ -71,9 +71,14 @@ export async function createEstimate(userId:string,businessUnitId:string,input:C
 
 export async function updateEstimate(userId:string,businessUnitId:string,estimateId:string,input:UpdateInput){
   await assertBusinessUnitPermission(userId,businessUnitId,'estimates.write');
-  const current=await loadEstimate(businessUnitId,estimateId); const tax=input.taxCents??current.taxCents;
   const client=await pool.connect();
-  try{await client.query('BEGIN'); let subtotal=current.subtotalCents;
+  try{await client.query('BEGIN');
+    const result=await client.query<EstimateRow>('SELECT * FROM estimates WHERE id=$1 AND business_unit_id=$2 FOR UPDATE',[estimateId,businessUnitId]);
+    const record=result.rows[0];if(!record)throw new HttpError(404,'ESTIMATE_NOT_FOUND','Estimate not found.');
+    const current=mapSummary(record);const tax=input.taxCents??current.taxCents;
+    if(input.status==='completed'&&current.status!=='accepted'&&current.status!=='completed')throw new HttpError(409,'ESTIMATE_NOT_ACCEPTED','Accept the estimate before marking the work completed.');
+    if(current.status==='completed'&&(input.lines||input.taxCents!==undefined||input.validUntil!==undefined||input.status&&input.status!=='completed'&&input.status!=='void'))throw new HttpError(409,'COMPLETED_ESTIMATE_LOCKED','Completed estimates cannot be reopened or repriced. Void the estimate if necessary.');
+    let subtotal=current.subtotalCents;
     if(input.lines){const calc=calculateLines(input.lines);subtotal=calc.subtotal;await client.query('DELETE FROM estimate_lines WHERE estimate_id=$1',[estimateId]);for(const line of calc.calculated){await client.query(`INSERT INTO estimate_lines (estimate_id,position,description,quantity,unit_price_cents,line_total_cents) VALUES ($1,$2,$3,$4,$5,$6)`,[estimateId,line.position,line.description,line.quantity,line.unitPriceCents,line.lineTotalCents]);}}
     await client.query(`UPDATE estimates SET status=$3,tax_cents=$4,subtotal_cents=$5,total_cents=$6,valid_until=$7,notes=$8 WHERE id=$1 AND business_unit_id=$2`,[estimateId,businessUnitId,input.status??current.status,tax,subtotal,subtotal+tax,input.validUntil===undefined?current.validUntil:input.validUntil,input.notes===undefined?current.notes:input.notes]);
     await client.query('COMMIT');await writeAuditEvent({actorUserId:userId,businessUnitId,action:'estimate.updated',resourceType:'estimate',resourceId:estimateId,metadata:{status:input.status??current.status}});return loadEstimate(businessUnitId,estimateId);
