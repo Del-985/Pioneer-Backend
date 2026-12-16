@@ -1,3 +1,4 @@
+import {settlementSchema,settlementPreview,postSettlement} from './payroll-settlement.service.js';
 import {shiftCompensationSchema,listShiftCompensation,setShiftCompensation} from './payroll-compensation.service.js';
 import {adminPtoRequests,ptoReviewSchema,reviewPtoRequest} from './employee-pto.service.js';
 import {adminLeave} from './employee-leave.service.js';
@@ -218,6 +219,13 @@ adminPayrollRouter.post('/runs/:runId/payments',async(req,res)=>{
 });
 adminPayrollRouter.post('/payments/:paymentId/reverse',async(req,res)=>{
  res.json(await reversePayment(req.auth!.userId,unit(req),requireRouteParam(req,'paymentId'),reversalSchema.parse(req.body)));
+});
+adminPayrollRouter.get('/payments/:paymentId/settlement',async(req,res)=>{
+ res.setHeader('Cache-Control','private, no-store');
+ res.json(await settlementPreview(req.auth!.userId,unit(req),requireRouteParam(req,'paymentId')));
+});
+adminPayrollRouter.post('/payments/:paymentId/settlement',async(req,res)=>{
+ res.status(201).json(await postSettlement(req.auth!.userId,unit(req),requireRouteParam(req,'paymentId'),settlementSchema.parse(req.body)));
 });
 adminPayrollRouter.get('/payments/:paymentId/statement',async(req,res)=>{
  res.setHeader('Cache-Control','private, no-store');

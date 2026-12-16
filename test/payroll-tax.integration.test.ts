@@ -1,3 +1,4 @@
+import {settlementPreview,postSettlement} from '../src/modules/employees/payroll-settlement.service.js';
 import {filingContext,prepareFiling,reviewFiling,filingDetail,download941} from '../src/modules/employees/payroll-filing.service.js';
 import {PDFDocument} from 'pdf-lib';
 import {employeePaymentStatement,recordExternalTax,listExternalTax,recordPayment,reversePayment,listPayments,paidReport,employeePayments,paymentStatement} from '../src/modules/employees/payroll-payments.service.js';
@@ -254,6 +255,30 @@ test('v0.4.4 tax preview enforces signed elections, accurate YTD, immutable revi
   assert.ok(fields.getCheckBox('topmostSubform[0].Page1[0].Header[0].ReportForQuarter[0].c1_1[3]').isChecked());
   assert.equal((await filingDetail(x.manager,x.unit,packet.id)).data.status,'reviewed');
  }finally{t.mock.timers.reset();}
+ // Settlement requires its own explicit Books review; recording payment alone never posts it.
+ assert.equal((await pool.query('SELECT id FROM journal_entries WHERE business_unit_id=$1',[x.unit])).rows.length,1);
+ await assert.rejects(settlementPreview(x.worker,x.unit,payment.id),bad(403));
+ await assert.rejects(settlementPreview(x.manager,x.otherUnit,payment.id),bad(404));
+ const mapping={cash:id(),employerTaxExpense:id(),federalPayrollTax:id(),ohioIncomeTax:id(),toledoIncomeTax:id(),federalUnemployment:id(),ohioUnemployment:id()};
+ let seq=7000;for(const [role,accountId] of Object.entries(mapping))await pool.query(
+  'INSERT INTO ledger_accounts(id,legal_entity_id,code,name,account_type) VALUES ($1,$2,$3,$4,$5)',
+  [accountId,x.entity,String(seq++),role,role==='cash'?'asset':role==='employerTaxExpense'?'expense':'liability']);
+ const settlement=(await settlementPreview(x.manager,x.unit,payment.id)).data;
+ assert.equal(settlement.canPost,true,settlement.blockers.join('; '));
+ assert.equal(settlement.lines.reduce((n,l)=>n+l.debitCents,0),settlement.lines.reduce((n,l)=>n+l.creditCents,0));
+ const submit={accounts:mapping,verifiedAccounts:true as const,verifiedNotAlreadyPosted:true as const,evidenceReference:'Reconciled issued check to cash and the original wage accrual'};
+ await assert.rejects(postSettlement(x.worker,x.unit,payment.id,submit),bad(403));
+ await assert.rejects(postSettlement(x.manager,x.unit,payment.id,{...submit,accounts:{...mapping,cash:x.payable}}),bad(409));
+ await assert.rejects(postSettlement(x.manager,x.unit,payment.id,{...submit,accounts:{...mapping,ohioIncomeTax:mapping.federalPayrollTax}}),bad(409));
+ const posted=(await postSettlement(x.manager,x.unit,payment.id,submit)).data;
+ assert.equal(posted.status,'posted');assert.equal(posted.bankTransferInitiated,false);
+ const journal=(await pool.query('SELECT status,source_id FROM journal_entries WHERE id=$1',[posted.journalId])).rows[0];
+ assert.equal(journal.source_id,payment.id);assert.equal(journal.status,'posted');
+ const totals=(await pool.query('SELECT sum(debit_cents)::text AS debits,sum(credit_cents)::text AS credits FROM journal_lines WHERE journal_entry_id=$1',[posted.journalId])).rows[0];
+ assert.equal(totals.debits,totals.credits);
+ assert.equal((await listPayments(x.manager,x.unit)).data[0].booksPaymentRecorded,true);
+ await assert.rejects(postSettlement(x.manager,x.unit,payment.id,submit),bad(409));
+ assert.equal((await settlementPreview(x.manager,x.unit,payment.id)).data.canPost,false);
  const oldDigest=report.reportDigest;
  const reversal={requestKey:id(),reason:'Check voided before delivery; full payment cancelled',
   evidenceReference:'Voided check retained in payroll records',fullPaymentVoidedOrReturned:true as const};
@@ -262,12 +287,14 @@ test('v0.4.4 tax preview enforces signed elections, accurate YTD, immutable revi
  assert.equal((await knownWages(x.manager,x.unit,nextRun.id,{payDate:nextPayDate})).data[0]?.knownRecordedGrossCents,0,'Reversed payments are excluded from known YTD');
  report=(await paidReport(x.manager,x.unit,{year:2026,quarter:4})).data;
  assert.equal(report.paymentCount,0);assert.equal(report.reversedCount,1);
+ assert.equal((await settlementPreview(x.manager,x.unit,payment.id)).data.canPost,false);
+ assert.ok((await settlementPreview(x.manager,x.unit,payment.id)).data.blockers.some(b=>b.includes('Payment is reversed')));
  assert.equal((await filingDetail(x.manager,x.unit,packet.id)).data.stale,true,'Reversals invalidate prepared returns');
  assert.equal(report.totals.gross_cents,0);assert.notEqual(report.reportDigest,oldDigest);
  assert.match((await paymentStatement(x.manager,x.unit,payment.id)).data.html,/REVERSED PAYMENT RECORD/);
  await assert.rejects(recordPayment(x.manager,x.unit,run.id,{...paymentInput,requestKey:id(),reference:'REISSUE'}),bad(409));
- assert.equal((await pool.query('SELECT id FROM journal_entries WHERE business_unit_id=$1',[x.unit])).rows.length,1,
-  'External-payment records do not silently double-post Books');
+ assert.equal((await pool.query('SELECT id FROM journal_entries WHERE business_unit_id=$1',[x.unit])).rows.length,2,
+  'Payment reversal never silently reverses or double-posts the reviewed Books settlement');
 
  const external={requestKey:id(),kind:'remittance' as const,authority:'irs' as const,
   formName:'941 deposit',periodStart:'2026-10-01',periodEnd:'2026-10-09',completedOn:'2026-10-09',

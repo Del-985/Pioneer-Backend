@@ -48,13 +48,15 @@ async function audit(c:PoolClient,user:string,unit:string,id:string,action:strin
 }
 const paymentSelect=`SELECT p.id,p.business_unit_id,p.employee_id,p.payroll_run_id,p.calculation_id,
  p.pay_date::text,p.method,p.reference,p.net_cents::text,p.statement,p.created_at,
- v.id AS reversal_id,v.reason AS reversal_reason,v.created_at AS reversed_at
- FROM payroll_payments p LEFT JOIN payroll_payment_reversals v ON v.payment_id=p.id`;
+ v.id AS reversal_id,v.reason AS reversal_reason,v.created_at AS reversed_at, j.id AS settlement_journal_id, j.status AS settlement_status
+ FROM payroll_payments p LEFT JOIN payroll_payment_reversals v ON v.payment_id=p.id
+ LEFT JOIN journal_entries j ON j.source_id=p.id AND j.business_unit_id=p.business_unit_id AND j.legal_entity_id=p.legal_entity_id
+  AND j.source_type='payroll_payment_settlement'`;
 function mapped(p:any){return{id:p.id,runId:p.payroll_run_id,employeeId:p.employee_id,
  payDate:p.pay_date,method:p.method,reference:p.reference,netPaidCents:num(p.net_cents),
  statement:p.statement,status:p.reversal_id?'reversed':'recorded_paid',
  reversalReason:p.reversal_reason,reversedAt:p.reversed_at,createdAt:p.created_at,
- bankTransferInitiated:false,booksPaymentRecorded:false,taxReturnFiled:false};}
+ bankTransferInitiated:false,booksPaymentRecorded:p.settlement_status==='posted',booksSettlementJournalId:p.settlement_journal_id??null,booksSettlementStatus:p.settlement_status??null,taxReturnFiled:false};}
 
 export async function recordPayment(user:string,unit:string,run:string,raw:z.input<typeof paymentSchema>){
  const input=paymentSchema.parse(raw);

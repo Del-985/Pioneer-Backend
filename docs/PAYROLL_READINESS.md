@@ -186,3 +186,32 @@ Sources:
 - https://www.ssa.gov/oact/cola/cbb.html
 - https://tax.ohio.gov/business/ohio-business-taxes/employer-withholding
 - https://toledo.oh.gov/departments/finance/taxation
+
+## Reviewed settlement to Pioneer Books
+
+Migration 088 gives each recorded payroll payment at most one dedicated
+settlement journal. The payment history in Admin and Admin Mobile offers a
+review of the proposed debits and credits derived from the immutable recorded
+statement. The reviewer must select distinct active accounts of the correct
+type belonging to the same legal entity, verify that no equivalent entry has
+already been posted, and supply a reconciliation evidence reference.
+
+Ordinary wages: debit the original gross wages payable account (not wage
+expense again), debit employer payroll tax expense, credit the actual cash
+account for net wages and credit the respective federal payroll, federal
+unemployment, Ohio income, Toledo, school district and Ohio unemployment
+liabilities. Zero-value lines are omitted. The original posted accrual, exact
+pay date, gross/new settlement aggregate, net payment, withholding sum and
+balanced entries are checked. A closed date, duplicate settlement, reversed
+payment, inconsistent source, separate wage adjustment, reimbursement or
+nonzero voluntary deduction blocks posting. The latter need separately
+reviewed accounting, not a guessed account mapping. The user must verify
+school district and other agency-specific liability account selections.
+
+No bank transfer or tax deposit is initiated. The payment reversal is
+separate from the accounting reversal: if a payment or journal is reversed,
+review and reconcile the Books journal, tax activity and any needed wage
+correction explicitly. Tax-deposit settlement and annual return generation
+remain separate work. Never post a second manual settlement for the same
+payment. Tests use synthetic payment and ledger records on PostgreSQL, not
+production data. Full suite after migration 088: 111 passed.
