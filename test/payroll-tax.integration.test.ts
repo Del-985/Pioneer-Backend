@@ -6,13 +6,14 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test,{after} from 'node:test';
 import {pool} from '../src/db/pool.js';
+import {env} from '../src/config/env.js';
 import {setPayrollRate,preparePayroll,approvePayroll,postPayroll} from
  '../src/modules/employees/payroll.service.js';
 import {prepareNativeCalculation,approveNativeCalculation} from
  '../src/modules/employees/payroll-native.service.js';
 import {
  electionSchema,addElection,listElections,addOpening,listOpenings,
- taxPrepareSchema,prepareTax,approveTax,voidTax,listTax,taxDetail,employeeTaxPreview,
+ taxPrepareSchema,prepareTax,approveTax,voidTax,listTax,taxDetail,employeeTaxPreview,knownWages,
 } from '../src/modules/employees/payroll-tax.service.js';
 
 const id=()=>randomUUID();const x={entity:id(),unit:id(),otherUnit:id(),
@@ -171,6 +172,45 @@ test('v0.4.4 tax preview enforces signed elections, accurate YTD, immutable revi
  assert.equal(payment.bankTransferInitiated,false);
  assert.equal(payment.statement.amounts.gross_cents,95000);
  assert.equal(payment.statement.overtimeSeconds,5*3600);
+ // A separate, later register cannot be prepared with wage evidence that omits
+ // an actual recorded earlier payment. No ledger settlement is created by this check.
+ await pool.query(`INSERT INTO employee_time_entries(business_unit_id,employee_id,clock_in_at,clock_out_at,review_status)
+  VALUES($1,$2,'2026-10-05T14:00:00Z','2026-10-05T18:00:00Z','approved')`,[x.unit,x.employee]);
+ const nextRun=(await preparePayroll(x.manager,x.unit,{periodStart:'2026-10-05',periodEnd:'2026-10-12'})).data;
+ await approvePayroll(x.manager,x.unit,nextRun.id);
+ await prepareNativeCalculation(x.manager,x.unit,nextRun.id);
+ await approveNativeCalculation(x.manager,x.unit,nextRun.id);
+ const nextPayDate='2026-10-16';
+ const known=(await knownWages(x.manager,x.unit,nextRun.id,{payDate:nextPayDate})).data;
+ assert.equal(known.length,1);assert.equal(known[0]?.knownRecordedGrossCents,95000);
+ assert.equal(known[0]?.priorMedicareWagesCents,95000);
+ assert.equal(known[0]?.reviewRequired,true);
+ await assert.rejects(knownWages(x.worker,x.unit,nextRun.id,{payDate:nextPayDate}),bad(403));
+ await addOpening(x.manager,x.unit,nextRun.id,{...openingExtra,payDate:nextPayDate,employeeId:x.employee,
+  priorSocialSecurityWagesCents:0,priorMedicareWagesCents:0,verifiedFromPayrollRecords:true,
+  recordReference:'Deliberately incomplete known wage history for regression test'});
+ await assert.rejects(prepareTax(x.manager,x.unit,nextRun.id,{...prepare,payDate:nextPayDate}),
+  (e:unknown)=>typeof e==='object'&&e!==null&&'message' in e&&/omits known recorded paid wages/.test(String(e.message)));
+ // A future-year rule is a preview, never an approved payable snapshot.
+ const candidatePayDate='2027-01-08';
+ const oldFlag=env.PAYROLL_2027_REVIEW_ENABLED;
+ try{
+  env.PAYROLL_2027_REVIEW_ENABLED=false;
+  await assert.rejects(knownWages(x.manager,x.unit,nextRun.id,{payDate:candidatePayDate}),bad(409));
+  env.PAYROLL_2027_REVIEW_ENABLED=true;
+  await addElection(x.manager,x.unit,{...rules,w4FormYear:2027,effectiveOn:'2027-01-01',
+   recordReference:'Synthetic signed 2027 W-4 and Ohio IT-4 test fixture'});
+  await addOpening(x.manager,x.unit,nextRun.id,{...openingExtra,payDate:candidatePayDate,
+   employeeId:x.employee,priorSocialSecurityWagesCents:0,priorMedicareWagesCents:0,
+   verifiedFromPayrollRecords:true,recordReference:'Synthetic 2027 zero opening for test'});
+  const preview=(await prepareTax(x.manager,x.unit,nextRun.id,{...prepare,payDate:candidatePayDate})).data;
+  assert.equal(preview.status,'draft');
+  assert.match(preview.taxRuleVersion,/2027.*candidate/);
+  await assert.rejects(approveTax(x.manager,x.unit,nextRun.id),bad(409));
+  await voidTax(x.manager,x.unit,nextRun.id,{reason:'Candidate rules review test; retain evidence'});
+ }finally{env.PAYROLL_2027_REVIEW_ENABLED=oldFlag;}
+
+
  assert.equal((await recordPayment(x.manager,x.unit,run.id,paymentInput)).data.id,payment.id,'Retry does not duplicate payment');
  await assert.rejects(recordPayment(x.manager,x.unit,run.id,{...paymentInput,reference:'OTHER-CHECK'}),bad(409));
  await assert.rejects(recordPayment(x.manager,x.unit,run.id,{...paymentInput,requestKey:id()}),bad(409));
@@ -219,6 +259,7 @@ test('v0.4.4 tax preview enforces signed elections, accurate YTD, immutable revi
   evidenceReference:'Voided check retained in payroll records',fullPaymentVoidedOrReturned:true as const};
  await reversePayment(x.manager,x.unit,payment.id,reversal);
  await reversePayment(x.manager,x.unit,payment.id,reversal);
+ assert.equal((await knownWages(x.manager,x.unit,nextRun.id,{payDate:nextPayDate})).data[0]?.knownRecordedGrossCents,0,'Reversed payments are excluded from known YTD');
  report=(await paidReport(x.manager,x.unit,{year:2026,quarter:4})).data;
  assert.equal(report.paymentCount,0);assert.equal(report.reversedCount,1);
  assert.equal((await filingDetail(x.manager,x.unit,packet.id)).data.stale,true,'Reversals invalidate prepared returns');

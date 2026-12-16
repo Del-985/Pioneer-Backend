@@ -5,7 +5,7 @@ import {filingInputSchema,filingContext,prepareFiling,listFilings,filingDetail,r
 import {externalTaxSchema,recordExternalTax,listExternalTax,paymentSchema,reversalSchema,paidReportSchema,recordPayment,reversePayment,listPayments,paidReport,paymentStatement} from './payroll-payments.service.js';
 import {
  electionSchema,openingSchema,taxPrepareSchema,taxVoidSchema,
- addElection,listElections,addOpening,listOpenings,
+ addElection,listElections,addOpening,listOpenings,knownWages,knownWagesQuerySchema,
  prepareTax,approveTax,voidTax,listTax,taxDetail,
 } from './payroll-tax.service.js';
 import {
@@ -177,6 +177,9 @@ adminPayrollRouter.get('/tax/elections',async(req,res)=>{
 adminPayrollRouter.post('/tax/elections',async(req,res)=>{
  res.status(201).json(await addElection(req.auth!.userId,unit(req),
   electionSchema.parse(req.body)));
+});
+adminPayrollRouter.get('/runs/:runId/tax/known-wages',async(req,res)=>{
+ res.json(await knownWages(req.auth!.userId,unit(req),requireRouteParam(req,'runId'),knownWagesQuerySchema.parse(req.query)));
 });
 adminPayrollRouter.get('/runs/:runId/tax/openings',async(req,res)=>{
  res.setHeader('Cache-Control','private, no-store');

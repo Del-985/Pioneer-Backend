@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {calculateTax2026,federalIncome2026,ohioIncomeAugust2026,centsRatio,
- calculateEmployerTaxes,SS_WAGE_BASE_CENTS,ADDITIONAL_MEDICARE_THRESHOLD_CENTS} from
+ calculateEmployerTaxes,SS_WAGE_BASE_CENTS,ADDITIONAL_MEDICARE_THRESHOLD_CENTS,
+ calculateTax,calculateTax2027,federalIncome2027,taxYearForPayDate,RULE_SET,RULE_SET_2027,SS_WAGE_BASE_2027_CENTS} from
  '../src/modules/employees/payroll-tax-math.js';
 
 const election={
@@ -138,4 +139,38 @@ test('Employer unemployment uses independent wage bases without changing take-ho
  assert.throws(()=>calculateTax2026({...base,employerTaxes}));
  assert.throws(()=>calculateTax2026({...base,history,employerTaxes:{...employerTaxes,verified:false}}));
  assert.throws(()=>calculateTax2026({...base,history,employerTaxes:{...employerTaxes,futaEffectiveRateBps:0}}));
+});
+
+// Official 2027 Pub. 15-T Section 1 bracket examples using $1,000 weekly.
+test('2027 candidate: all three filing statuses and Step 2 selections use the new automated schedules',()=>{
+ const cases=[['single',false,7677],['married_joint',false,3615],['head_of_household',false,5546],
+  ['single',true,13240],['married_joint',true,7677],['head_of_household',true,9679]] as const;
+ for(const [federalStatus,federalTwoJobs,expected] of cases){
+  assert.equal(federalIncome2027(100000,52,{...election,federalStatus,federalTwoJobs}),expected);
+ }
+});
+test('Actual payday switches rule version and SS base across year boundaries without changing historical 2026 results',()=>{
+ const original=make(100000),next={...original,payDate:'2027-01-01',history:{
+  priorSocialSecurityWagesCents:SS_WAGE_BASE_2027_CENTS-10000,priorMedicareWagesCents:SS_WAGE_BASE_2027_CENTS-10000}};
+ assert.deepEqual(calculateTax(original),calculateTax2026(original));
+ assert.equal(calculateTax(original).ruleVersion,RULE_SET);
+ assert.equal(calculateTax2027(next).socialSecurityCents,620);
+ assert.equal(calculateTax(next).ruleVersion,RULE_SET_2027);
+ assert.equal(calculateTax(next).canDisburse,false);
+ assert.equal(calculateTax(next).ohioIncomeCents,calculateTax(original).ohioIncomeCents);
+ assert.throws(()=>calculateTax2026(next));
+ assert.throws(()=>calculateTax2027(original));
+ assert.throws(()=>taxYearForPayDate('2027-02-29'));
+ assert.throws(()=>taxYearForPayDate('2028-01-01'));
+ assert.equal(taxYearForPayDate('2026-12-31'),2026);
+ assert.equal(taxYearForPayDate('2027-01-01'),2027);
+});
+test('2027 candidate rejects stale exemption and preserves employer-side wage bases',()=>{
+ const input={...make(100000),payDate:'2027-06-18',history:{priorSocialSecurityWagesCents:0,priorMedicareWagesCents:0,priorFutaWagesCents:650000,priorOhioUiWagesCents:875000},employerTaxes,election:{...election,federalExempt:true,federalExemptionYear:2027}};
+ const r=calculateTax(input);
+ assert.equal(r.federalIncomeCents,0);
+ assert.equal(r.employerFutaCents,300);
+ assert.equal(r.employerOhioUiCents,713);
+ assert.equal(r.socialSecurityCents,6200);
+ assert.throws(()=>calculateTax({...input,election:{...input.election,federalExemptionYear:2026}}));
 });

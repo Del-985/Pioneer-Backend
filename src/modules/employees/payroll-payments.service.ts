@@ -1,4 +1,4 @@
-import {SS_WAGE_BASE_CENTS} from './payroll-tax-math.js';
+import {socialSecurityWageBase} from './payroll-tax-math.js';
 import {statementHtml} from './payroll-statement.js';
 import {createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
@@ -84,6 +84,7 @@ export async function recordPayment(user:string,unit:string,run:string,raw:z.inp
   const row=q.rows[0];
   if(!row||row.legal_entity_id!==entity.legal_entity_id)throw conflict('An approved withholding snapshot for this employee and business is required.');
   if(row.payday!==input.payDate)throw conflict('Payment date must match the approved withholding payday. A different date needs a reviewed correction.');
+  if(input.payDate.startsWith('2027-'))throw conflict('2027 withholding is a review candidate; payment recording requires a validated production rules release.');
   const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York'}).format(new Date());
   if(input.payDate>today)throw conflict('Future payments cannot be recorded as completed.');
   const duplicate=await c.query(`SELECT id FROM payroll_payments WHERE (payroll_run_id=$1 AND employee_id=$2)
@@ -103,7 +104,7 @@ export async function recordPayment(user:string,unit:string,run:string,raw:z.inp
    AND extract(year FROM p.pay_date)=$3`,[entity.legal_entity_id,row.person_key,Number(input.payDate.slice(0,4))]);
   if(history.rows.some(p=>p.pay_date>input.payDate))throw conflict('Later payments already exist. Backdated payroll requires tax reconciliation.');
   const recordedPrior=history.rows.reduce((n,p)=>n+num(p.statement.amounts.gross_cents),0);
-  for(const [k,cap] of Object.entries({prior_social_security_wages_cents:SS_WAGE_BASE_CENTS,prior_medicare_wages_cents:Number.MAX_SAFE_INTEGER,prior_futa_wages_cents:700000,prior_ohio_ui_wages_cents:900000}))
+  for(const [k,cap] of Object.entries({prior_social_security_wages_cents:socialSecurityWageBase(input.payDate),prior_medicare_wages_cents:Number.MAX_SAFE_INTEGER,prior_futa_wages_cents:700000,prior_ohio_ui_wages_cents:900000}))
    if(num(row[k])<Math.min(recordedPrior,cap))throw conflict('Approved prior wages omit already recorded payments. Reconcile year-to-date wages before payment recording.');
   const work=await c.query(`SELECT l.regular_seconds,l.overtime_seconds,l.hourly_cents,
    l.overtime_multiplier_bps,l.regular_cents,l.overtime_cents,l.segment_start_at AS clock_in_at,l.segment_end_at AS clock_out_at,l.compensation_snapshot

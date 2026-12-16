@@ -5,16 +5,18 @@ import {pool} from '../../db/pool.js';
 import {HttpError} from '../../lib/http-error.js';
 import {assertBusinessUnitPermission} from '../access/authorization.service.js';
 import {employeeSelf} from './employee-scheduling.service.js';
-import {calculateTax2026,type TaxInput,type Election,type EmployerTaxSettings,RULE_SET} from './payroll-tax-math.js';
+import {calculateTax,taxYearForPayDate,RULE_SET_2027,type TaxYear,type TaxInput,type Election,type EmployerTaxSettings} from './payroll-tax-math.js';
+import {env} from '../../config/env.js';
+import {knownWageMinimum,belowKnownWages} from './payroll-ytd.js';
 
 const uuid=z.string().uuid();
 const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const safeCents=z.number().int().min(0).max(5000000000);
 const proof=z.string().trim().min(12).max(240);
 export const electionSchema=z.object({
- employeeId:uuid,effectiveOn:date,w4FormYear:z.number().int().min(2020).max(2026),
+ employeeId:uuid,effectiveOn:date,w4FormYear:z.number().int().min(2020).max(2027),
  federalStatus:z.enum(['single','married_joint','head_of_household']),
- federalExempt:z.boolean().default(false),federalExemptionYear:z.number().int().min(2020).max(2026).optional(),
+ federalExempt:z.boolean().default(false),federalExemptionYear:z.number().int().min(2020).max(2027).optional(),
  ohioExtraCents:safeCents.max(50000000).default(0),
  federalTwoJobs:z.boolean(),federalStep3CreditsCents:safeCents,
  federalStep4aIncomeCents:safeCents,federalStep4bDeductionsCents:safeCents,
@@ -31,10 +33,10 @@ export const electionSchema=z.object({
   ctx.addIssue({code:'custom',message:'School district must be verified none or a specific taxing district'});
  if(x.schoolDistrictBasis!=='none'&&(x.schoolDistrictCode==='none'||x.schoolDistrictRateBps===0))
   ctx.addIssue({code:'custom',message:'Enter the verified school district code and rate'});
- if(x.federalExempt&&(x.federalExemptionYear!==2026||x.w4FormYear!==2026||
+ if(x.federalExempt&&(x.federalExemptionYear!==x.w4FormYear||x.federalExemptionYear!==Number(x.effectiveOn.slice(0,4))||
    x.federalTwoJobs||x.federalStep3CreditsCents||x.federalStep4aIncomeCents||
    x.federalStep4bDeductionsCents||x.federalStep4cExtraCents))
-  ctx.addIssue({code:'custom',message:'Exempt requires a signed 2026 W-4 and no steps 2–4 amounts'});
+  ctx.addIssue({code:'custom',message:'Exempt requires a signed W-4 for the effective calendar year and no steps 2–4 amounts'});
  if(!x.toledoWorkplaceConfirmed)
   ctx.addIssue({code:'custom',message:'This version supports exclusively wages verified as taxable to Toledo'});
 });
@@ -83,7 +85,7 @@ type NativeRow={
  period_start:string;period_end:string;payroll_run_status:string;
 };
 type NativeLineDB={
- employee_id:string;employee_name:string;gross_cents:string;
+ employee_id:string;employee_name:string;person_key:string;gross_cents:string;
  voluntary_deduction_cents:string;reimbursement_cents:string;
  adjustment_details:Array<{adjustmentId:string;category:string;amountCents:number;description:string}>;
 };
@@ -111,7 +113,7 @@ type TaxLineDB={
  reimbursement_cents:string;projected_net_cents:string;
  employer_social_security_cents:string;employer_medicare_cents:string;
 };
-type CalculatedLine=ReturnType<typeof calculateTax2026>&{
+type CalculatedLine=ReturnType<typeof calculateTax>&{
  employeeId:string;employeeName:string;electionId:string;openingId:string;
 };
 const fNumber=(v:string)=>{const n=Number(v);
@@ -130,6 +132,11 @@ function requireDate(x:string){
  const d=new Date(x+'T12:00:00Z');
  if(!Number.isFinite(d.getTime())||d.toISOString().slice(0,10)!==x)
   throw new HttpError(400,'TAX_DATE_INVALID','Enter a valid effective date.');
+}
+function supportedYear(payDate:string):TaxYear {
+ let year:TaxYear;try{year=taxYearForPayDate(payDate);}catch{throw new HttpError(400,'TAX_PAY_DATE_UNSUPPORTED','Enter a supported actual payroll pay date.');}
+ if(year===2027&&!env.PAYROLL_2027_REVIEW_ENABLED)throw new HttpError(409,'TAX_2027_REVIEW_DISABLED','2027 withholding is a review candidate. The backend must enable candidate preview after source verification.');
+ return year;
 }
 async function tx<T>(fn:(c:PoolClient)=>Promise<T>):Promise<T>{
  const c=await pool.connect();
@@ -182,6 +189,8 @@ export async function addElection(user:string,unit:string,
  input=parsed;
  await assertBusinessUnitPermission(user,unit,'payroll.tax.manage');
  requireDate(input.effectiveOn);
+ if(input.w4FormYear>Number(input.effectiveOn.slice(0,4)))throw new HttpError(400,'TAX_ELECTION_DATE_MISMATCH','The W-4 form year cannot be later than its effective year.');
+ if(input.w4FormYear===2027&&!env.PAYROLL_2027_REVIEW_ENABLED)throw new HttpError(409,'TAX_2027_REVIEW_DISABLED','2027 signed-document transcription is disabled until candidate review is enabled.');
  return tx(async c=>{
   // Serialize source changes and approvals in this business to avoid stale approvals.
   await c.query('SELECT id FROM business_units WHERE id=$1 FOR UPDATE',[unit]);
@@ -244,8 +253,7 @@ export async function addOpening(user:string,unit:string,runId:string,
  input:z.infer<typeof openingSchema>){
  await assertBusinessUnitPermission(user,unit,'payroll.tax.manage');
  openingSchema.parse(input);requireDate(input.payDate);
- if(input.payDate<'2026-08-01'||input.payDate>'2026-12-31')
-  throw new HttpError(400,'TAX_PAY_DATE_UNSUPPORTED','Enter a supported 2026 actual pay date.');
+ supportedYear(input.payDate);
  return tx(async c=>{
   // Serialize source changes and approvals in this business to avoid stale approvals.
   await c.query('SELECT id FROM business_units WHERE id=$1 FOR UPDATE',[unit]);
@@ -361,9 +369,33 @@ async function findTax(c:PoolClient,unit:string,run:string,lock=false){
   ${lock?'FOR UPDATE OF c':''}`,[unit,run]);
  return q.rows[0]??null;
 }
+// Actual completed native payments are independently scoped to this legal employer and person.
+// Do not include accruals, estimates, reversed payments or unverified external wage evidence.
+async function knownPaidGross(c:PoolClient,entity:string,personKeys:string[],payDate:string,run:string){
+ const result=await c.query<{person_key:string;gross:string;has_later:boolean}>(`SELECT p.person_key,
+  coalesce(sum((p.statement->'amounts'->>'gross_cents')::bigint) FILTER (WHERE p.pay_date<=$3::date),0)::text AS gross,
+  bool_or(p.pay_date>$3::date) AS has_later FROM payroll_payments p
+  LEFT JOIN payroll_payment_reversals v ON v.payment_id=p.id
+  WHERE p.legal_entity_id=$1 AND p.person_key=ANY($2::text[]) AND v.id IS NULL
+  AND p.payroll_run_id<>$4::uuid AND extract(year FROM p.pay_date)=extract(year FROM $3::date) GROUP BY p.person_key`,[entity,personKeys,payDate,run]);
+ return new Map(result.rows.map(r=>[r.person_key,{gross:fNumber(r.gross),hasLater:r.has_later}]));
+}
+export const knownWagesQuerySchema=z.object({payDate:date}).strict();
+export async function knownWages(user:string,unit:string,run:string,input:z.infer<typeof knownWagesQuerySchema>){
+ await assertBusinessUnitPermission(user,unit,'payroll.tax.read');
+ const {payDate}=knownWagesQuerySchema.parse(input);requireDate(payDate);supportedYear(payDate);
+ return tx(async c=>{
+  const native=await getNative(c,unit,run);
+  if(payDate<native.period_end)throw new HttpError(409,'TAX_RULE_DATE_UNSUPPORTED','Actual pay date must be on or after the period end.');
+  const employees=await c.query<{employee_id:string;employee_name:string;person_key:string}>(`SELECT l.employee_id,e.display_name AS employee_name,coalesce(e.user_id::text,e.id::text) AS person_key FROM payroll_native_employee_lines l JOIN employees e ON e.id=l.employee_id AND e.business_unit_id=l.business_unit_id WHERE l.calculation_id=$1 AND l.business_unit_id=$2 ORDER BY e.display_name,e.id`,[native.id,unit]);
+  const records=await knownPaidGross(c,native.legal_entity_id,employees.rows.map(x=>x.person_key),payDate,run);
+  return{data:employees.rows.map(e=>{const r=records.get(e.person_key);return{employeeId:e.employee_id,employeeName:e.employee_name,payDate,knownRecordedGrossCents:r?.gross??0,hasLaterPayments:r?.hasLater??false,reviewRequired:true,...knownWageMinimum(r?.gross??0,payDate)};})};
+ });
+}
 async function calcSource(c:PoolClient,unit:string,run:string,
  reimbVerified:boolean,payDate:string,employerTaxes:EmployerTaxSettings){
  requireDate(payDate);
+ const year=supportedYear(payDate);
  const native=await getNative(c,unit,run);
  const end=native.period_end;
  const days=Math.round((Date.parse(end+'T12:00:00Z')-
@@ -371,11 +403,10 @@ async function calcSource(c:PoolClient,unit:string,run:string,
  const periods=days===7?52:days===14?26:0;
  if(!periods)throw new HttpError(409,'TAX_FREQUENCY_NOT_SUPPORTED',
   'Only weekly and biweekly payroll registers are supported.');
- if(payDate<'2026-08-01'||payDate>'2026-12-31'||payDate<end)
-  throw new HttpError(409,'TAX_RULE_DATE_UNSUPPORTED',
-   'Actual pay date must be on or after the period end and between August 1 and December 31, 2026.');
+ if(payDate<end)
+  throw new HttpError(409,'TAX_RULE_DATE_UNSUPPORTED','Actual pay date must be on or after the period end.');
  const q=await c.query<NativeLineDB>(`
-  SELECT l.employee_id,e.display_name employee_name,
+  SELECT l.employee_id,e.display_name employee_name,coalesce(e.user_id::text,e.id::text) AS person_key,
     l.gross_cents::text,l.voluntary_deduction_cents::text,
     l.reimbursement_cents::text,l.adjustment_details
   FROM payroll_native_employee_lines l
@@ -405,11 +436,12 @@ async function calcSource(c:PoolClient,unit:string,run:string,
    ORDER BY created_at DESC,id DESC`,
   [run,unit,native.legal_entity_id,ids,payDate]);
  const shiftBonuses=await c.query<{employee_id:string;amount:string}>(`SELECT employee_id,coalesce(sum((compensation_snapshot->>'bonusCents')::bigint),0)::text amount FROM payroll_run_lines WHERE payroll_run_id=$1 GROUP BY employee_id`,[run]);
+ const known=await knownPaidGross(c,native.legal_entity_id,q.rows.map(x=>x.person_key),payDate,run);
  const lines:CalculatedLine[]=q.rows.map(x=>{
   const elect=elections.rows.find(e=>e.employee_id===x.employee_id);
   if(!elect)throw new HttpError(409,'TAX_ELECTION_MISSING',
    'At least one employee is missing verified, effective federal W-4/Ohio IT-4 elections.');
-  if(elect.w4_form_year<2020||elect.w4_form_year>2026)
+  if(elect.w4_form_year<2020||elect.w4_form_year>year)
    throw new HttpError(409,'TAX_W4_LEGACY_NOT_SUPPORTED','Old W-4 form requires manual withholding review.');
   const prior=openings.rows.find(o=>o.employee_id===x.employee_id);
   if(!prior?.verified_from_payroll_records||!prior.legal_employer_only||
@@ -450,6 +482,12 @@ async function calcSource(c:PoolClient,unit:string,run:string,
     ohioSupplementalWagesCents>fNumber(x.gross_cents))
     throw new HttpError(409,'TAX_SUPPLEMENTAL_INVALID',
       'Supplemental compensation is invalid or exceeds gross wages.');
+  const wageHistory={priorFutaWagesCents:fNumber(prior.prior_futa_wages_cents),
+   priorOhioUiWagesCents:fNumber(prior.prior_ohio_ui_wages_cents),priorSocialSecurityWagesCents:fNumber(prior.prior_social_security_wages_cents),
+   priorMedicareWagesCents:fNumber(prior.prior_medicare_wages_cents)};
+  const recorded=known.get(x.person_key);
+  if(recorded?.hasLater)throw new HttpError(409,'TAX_BACKDATED_PAYMENT_REVIEW','Later payments exist for this legal employer and employee; reconcile the year before preparing a backdated payroll.');
+  if(belowKnownWages(wageHistory,knownWageMinimum(recorded?.gross??0,payDate)).length)throw new HttpError(409,'TAX_PRIOR_WAGES_TOO_LOW',`Employee ${x.employee_name}: verified wage history omits known recorded paid wages. Reconcile the four wage bases before calculation.`);
   const input:TaxInput={
    grossCents:fNumber(x.gross_cents),
    ohioSupplementalWagesCents,
@@ -457,18 +495,17 @@ async function calcSource(c:PoolClient,unit:string,run:string,
    reimbursementCents:fNumber(x.reimbursement_cents),
    reimbursementsVerifiedNonTaxable:reimbVerified,
    payPeriods:periods,payDate,employerTaxes,election,
-   history:{priorFutaWagesCents:fNumber(prior.prior_futa_wages_cents),
-    priorOhioUiWagesCents:fNumber(prior.prior_ohio_ui_wages_cents),priorSocialSecurityWagesCents:fNumber(prior.prior_social_security_wages_cents),
-    priorMedicareWagesCents:fNumber(prior.prior_medicare_wages_cents)},
+   history:wageHistory,
   };
-  try{return{...calculateTax2026(input),employeeId:x.employee_id,
+  try{return{...calculateTax(input),employeeId:x.employee_id,
     employeeName:x.employee_name,electionId:elect.id,openingId:prior.id};}
   catch(err){throw new HttpError(409,'TAX_INPUT_UNSUPPORTED',
    `Employee ${x.employee_name}: ${err instanceof Error?err.message:'tax input invalid'}`);}
  });
  const result=totals(lines);
- return{native,lines,result,reimbVerified,
-  digest:sha({version:RULE_SET,source:native.source_digest,nativeId:native.id,
+ const ruleVersion=lines[0]!.ruleVersion;
+ return{native,lines,result,reimbVerified,ruleVersion,
+  digest:sha({version:ruleVersion,source:native.source_digest,nativeId:native.id,
    periodStart:native.period_start,periodEnd:native.period_end,
    payDate,employerTaxes,reimbVerified,lines})};
 }
@@ -508,7 +545,7 @@ export async function prepareTax(user:string,unit:string,run:string,
     VALUES($1,$2,$3,$4,$5,$6,$7,
       ${placeholders},${notesParam},${actorParam},$${10+cols.length},$${11+cols.length}::jsonb)
     RETURNING id`,
-    [native.legal_entity_id,unit,run,native.id,source.digest,RULE_SET,
+    [native.legal_entity_id,unit,run,native.id,source.digest,source.ruleVersion,
       source.lines.length,...amount,input.notes??null,user,settings.payDate,JSON.stringify(settings.employerTaxes)]);
   const id=q.rows[0]!.id;
   for(const line of source.lines){
@@ -519,11 +556,11 @@ export async function prepareTax(user:string,unit:string,run:string,
      [id,unit,line.employeeId,line.electionId,line.openingId,
       ...taxFields.map(key=>line[key])]);
   }
-  await audit(c,user,unit,id,'prepared',{runId:run,taxRuleVersion:RULE_SET,
+  await audit(c,user,unit,id,'prepared',{runId:run,taxRuleVersion:source.ruleVersion,
     employeeCount:source.lines.length,reimbursementsVerifiedNonTaxable,
     payDate:settings.payDate,regularPayrollVerified:true,employerTaxes:settings.employerTaxes,
     taxesComputed:true,paymentsEnabled:false});
-  return{data:{id,runId:run,status:'draft',...source.result,
+  return{data:{id,runId:run,status:'draft',taxRuleVersion:source.ruleVersion,...source.result,
     canDisburse:false,projectedNetIsFinal:false}};
  });
 }
@@ -537,6 +574,7 @@ export async function approveTax(user:string,unit:string,run:string){
    'Prepare a native withholding preview first.');
   if(existing.status!=='draft')throw new HttpError(409,'TAX_NOT_DRAFT',
    'Only tax previews in draft can be approved.');
+  if(existing.tax_rule_version===RULE_SET_2027||existing.pay_date?.startsWith('2027-'))throw new HttpError(409,'TAX_2027_CANDIDATE_ONLY','2027 calculations are candidate drafts; approval requires a separately validated production rules release.');
   const prepared=await c.query<{metadata:{reimbursementsVerifiedNonTaxable?:boolean}}>(`
     SELECT metadata FROM payroll_tax_events
     WHERE calculation_id=$1 AND action='prepared'

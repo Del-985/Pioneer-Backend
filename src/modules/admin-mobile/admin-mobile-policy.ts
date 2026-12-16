@@ -10,7 +10,7 @@ const reads=[
  exact(unit+'/customer-portal/(availability|bookings|requests)'),
  exact(unit+'/forms/'+uuid+'/(content|download)'),exact(unit+'/field/reports/'+uuid+'/photos'),exact(unit+'/field/photos/'+uuid+'/content'),
  exact(unit+'/payroll/(tax/external-records|paid-report|filings/context)'),exact(unit+'/payroll/filings/'+uuid+'(?:/form-941)?'),
- exact(unit+'/payroll/payments/'+uuid+'/statement'),exact(unit+'/payroll/adjustments/'+uuid+'/events'),exact(unit+'/payroll/runs/'+uuid+'/(tax/openings|provider/export)'),
+ exact(unit+'/payroll/payments/'+uuid+'/statement'),exact(unit+'/payroll/adjustments/'+uuid+'/events'),exact(unit+'/payroll/runs/'+uuid+'/(tax/openings|tax/known-wages|provider/export)'),
  exact('/health'),exact('/health/ready'),
  exact(unit+'/(features|site|contacts|customers|employees|schedule|work-orders|forms|scout)'),
  exact(unit+'/reports/(summary|trial-balance)'),

@@ -146,3 +146,43 @@ Migration 065 preserves historical payroll lines. Approved shifts without unpaid
 ## Reviewed shift compensation (December 2026)
 Migration 066 and admin payroll GET/POST /compensation support hourly, piece-only and hourly-plus-piece wages and a single-workweek nondiscretionary shift bonus. Quantities, rates and source time require review and freeze with payroll. Piece and bonus earnings enter the employer-wide regular-rate calculation. Ohio tax preview treats shift bonuses as supplemental compensation. Weekly straight-time earnings below the conservative Ohio non-tipped floor ($11 in 2026, $11.40 in 2027) are blocked even for small employers, pending employer policy configuration. A shortfall requires reviewed make-up wages, not an inferred exemption. Deductions, multiweek bonus allocations, legacy adjustment bonuses, jurisdiction-specific wage floors, and fixed elapsed workweeks remain open. Piece-only shifts need an hourly reference rate for PTO and existing records. Admin UI and job-quantity import are not included. Never enter the same bonus both as a shift bonus and legacy adjustment. No live payroll certification or automatic payment.
 References: https://www.dol.gov/agencies/whd/fact-sheets/56c-bonuses and https://com.ohio.gov/about-us/media-center/news/Ohio-Minimum-Wage-to-Increase-in-2027
+
+## Tax-year rollover and recorded prior wages (December 2026)
+
+2026 remains the reviewed calculation path. Migration 087 allows explicitly
+year-labelled 2027 W-4 and exemption records. The 2027 calculation candidate
+uses the federal automated percentage-method tables, the SSA-announced
+$192,300 contribution and benefit base, and the existing Ohio, Toledo, FUTA
+and Ohio UI assumptions. `PAYROLL_2027_REVIEW_ENABLED` defaults to false.
+Even when enabled, 2027 is a preview only: approval and recording are blocked.
+The official sources reviewed in December 2026 were not fully consistent
+(SSA's 2027 wage base versus the IRS Topic 751 figure); reconcile current
+final IRS/SSA/Ohio/Toledo publications and independently review and test the
+entire calculation before enabling any live 2027 workflow. Confirm the current
+employer unemployment rate and any applicable credits separately.
+
+The known-wages endpoint provides minimum prior gross tax bases derived from
+non-reversed recorded native payments for the legal employer/person across
+business units on the selected payday. These are not complete balances:
+manual external/opening wage and withholding reconciliation remains necessary.
+Preview rejects inputs below any known prior base and rejects chronologically
+out-of-order payment records. No wages or withholding are silently added.
+Payment recording retains its own prior-wage check.
+
+Release test: fresh PostgreSQL 16 database migrations, TypeScript build,
+typecheck, and full backend test suite (109 passing tests). Tests include
+year-specific withholding, review-only feature gate, prior-payday minimums,
+reversals and filing evidence. No bank payment, filing, or Books settlement
+was executed. Before first live payroll: independently reconcile employee
+tax records and registers, validate the relevant calendar-year calculations
+and legal employer registrations, verify bank/agency arrangements, test
+payment and deposit reconciliation, and complete annual filing and Books
+settlement workflows. The restricted 2027 preview must not be interpreted as
+live payroll readiness.
+
+Sources:
+- https://www.irs.gov/publications/p15t
+- https://www.irs.gov/taxtopics/tc751
+- https://www.ssa.gov/oact/cola/cbb.html
+- https://tax.ohio.gov/business/ohio-business-taxes/employer-withholding
+- https://toledo.oh.gov/departments/finance/taxation
