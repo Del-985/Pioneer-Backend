@@ -4,6 +4,16 @@ import {allowedMobileOperation,hasMobileAdminAccess} from '../src/modules/admin-
 const unit='/business-units/11111111-1111-4111-8111-111111111111';
 test('only enumerated native operations are enabled',()=>{
  assert.ok(allowedMobileOperation('GET',unit+'/payroll/runs'));
+ const record='22222222-2222-4222-8222-222222222222';
+ assert.ok(allowedMobileOperation('GET',unit+'/payroll/annual/context'));
+ assert.ok(allowedMobileOperation('POST',unit+'/payroll/annual'));
+ assert.ok(allowedMobileOperation('GET',unit+'/payroll/annual/'+record+'/worksheet'));
+ assert.ok(allowedMobileOperation('POST',unit+'/payroll/annual/'+record+'/review'));
+ assert.ok(allowedMobileOperation('GET',unit+'/payroll/filings/'+record+'/worksheet'));
+ assert.ok(allowedMobileOperation('GET',unit+'/payroll/tax/external-records/'+record+'/settlement'));
+ assert.ok(allowedMobileOperation('POST',unit+'/payroll/tax/external-records/'+record+'/settlement'));
+ assert.equal(allowedMobileOperation('POST',unit+'/payroll/tax/external-records/'+record+'/transfer'),false);
+ assert.equal(allowedMobileOperation('GET',unit+'/payroll/annual/not-a-uuid/worksheet'),false);
  assert.ok(allowedMobileOperation('GET',unit+'/field/time/clock'));
  assert.ok(allowedMobileOperation('POST',unit+'/field/time/clock/22222222-2222-4222-8222-222222222222/in'));
  assert.ok(allowedMobileOperation('POST',unit+'/field/time/clock/22222222-2222-4222-8222-222222222222/out'));

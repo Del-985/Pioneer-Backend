@@ -1,4 +1,5 @@
-import {socialSecurityWageBase} from './payroll-tax-math.js';
+import {env} from '../../config/env.js';
+import {socialSecurityWageBase,RULE_SET_2027_RELEASE} from './payroll-tax-math.js';
 import {statementHtml} from './payroll-statement.js';
 import {createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
@@ -86,7 +87,7 @@ export async function recordPayment(user:string,unit:string,run:string,raw:z.inp
   const row=q.rows[0];
   if(!row||row.legal_entity_id!==entity.legal_entity_id)throw conflict('An approved withholding snapshot for this employee and business is required.');
   if(row.payday!==input.payDate)throw conflict('Payment date must match the approved withholding payday. A different date needs a reviewed correction.');
-  if(input.payDate.startsWith('2027-'))throw conflict('2027 withholding is a review candidate; payment recording requires a validated production rules release.');
+  if(input.payDate.startsWith('2027-')&&(!env.PAYROLL_2027_REVIEW_ENABLED||!env.PAYROLL_2027_APPROVAL_ENABLED||row.tax_rule_version!==RULE_SET_2027_RELEASE))throw conflict('2027 withholding is a review candidate; payment recording requires a validated production rules release.');
   const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York'}).format(new Date());
   if(input.payDate>today)throw conflict('Future payments cannot be recorded as completed.');
   const duplicate=await c.query(`SELECT id FROM payroll_payments WHERE (payroll_run_id=$1 AND employee_id=$2)
@@ -228,9 +229,9 @@ export async function recordExternalTax(user:string,unit:string,raw:z.input<type
 }
 export async function listExternalTax(user:string,unit:string){
  await assertBusinessUnitPermission(user,unit,'payroll.payments.read');
- const q=await pool.query(`SELECT id,kind,authority,form_name,period_start::text,period_end::text,completed_on::text,
-  amount_cents::text,confirmation_reference,evidence_reference,notes,created_at
-  FROM payroll_tax_external_records WHERE business_unit_id=$1 ORDER BY created_at DESC LIMIT 500`,[unit]);
+ const q=await pool.query(`SELECT e.id,e.kind,e.authority,e.form_name,e.period_start::text,e.period_end::text,e.completed_on::text,
+  e.amount_cents::text,e.confirmation_reference,e.evidence_reference,e.notes,e.created_at,j.id AS settlement_journal_id,j.status AS settlement_status
+  FROM payroll_tax_external_records e LEFT JOIN journal_entries j ON j.source_type='payroll_tax_remittance' AND j.source_id=e.id AND j.legal_entity_id=e.legal_entity_id AND j.business_unit_id=e.business_unit_id WHERE e.business_unit_id=$1 ORDER BY e.created_at DESC LIMIT 500`,[unit]);
  return{data:q.rows};
 }
 

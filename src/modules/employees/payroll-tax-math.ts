@@ -11,6 +11,7 @@
 export const RULE_SET='2026-federal-ohio-aug-toledo-v2' as const;
 export const SS_WAGE_BASE_CENTS=18_450_000;
 export const RULE_SET_2027='2027-federal-ohio-aug2026-toledo-candidate-v1' as const;
+export const RULE_SET_2027_RELEASE='2027-federal-ohio-aug2026-toledo-v1' as const;
 export const SS_WAGE_BASE_2027_CENTS=19_230_000; // SSA 2027 contribution and benefit base determination.
 export type TaxYear=2026|2027;
 export function taxYearForPayDate(payDate:string):TaxYear {

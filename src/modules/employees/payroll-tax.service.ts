@@ -5,7 +5,7 @@ import {pool} from '../../db/pool.js';
 import {HttpError} from '../../lib/http-error.js';
 import {assertBusinessUnitPermission} from '../access/authorization.service.js';
 import {employeeSelf} from './employee-scheduling.service.js';
-import {calculateTax,taxYearForPayDate,RULE_SET_2027,type TaxYear,type TaxInput,type Election,type EmployerTaxSettings} from './payroll-tax-math.js';
+import {calculateTax,taxYearForPayDate,RULE_SET_2027,RULE_SET_2027_RELEASE,type TaxYear,type TaxInput,type Election,type EmployerTaxSettings} from './payroll-tax-math.js';
 import {env} from '../../config/env.js';
 import {knownWageMinimum,belowKnownWages} from './payroll-ytd.js';
 
@@ -113,7 +113,7 @@ type TaxLineDB={
  reimbursement_cents:string;projected_net_cents:string;
  employer_social_security_cents:string;employer_medicare_cents:string;
 };
-type CalculatedLine=ReturnType<typeof calculateTax>&{
+type CalculatedLine=Omit<ReturnType<typeof calculateTax>,'ruleVersion'>&{ruleVersion:ReturnType<typeof calculateTax>['ruleVersion']|typeof RULE_SET_2027_RELEASE;
  employeeId:string;employeeName:string;electionId:string;openingId:string;
 };
 const fNumber=(v:string)=>{const n=Number(v);
@@ -497,7 +497,7 @@ async function calcSource(c:PoolClient,unit:string,run:string,
    payPeriods:periods,payDate,employerTaxes,election,
    history:wageHistory,
   };
-  try{return{...calculateTax(input),employeeId:x.employee_id,
+  try{const calculated=calculateTax(input);return{...calculated,ruleVersion:calculated.ruleVersion===RULE_SET_2027&&env.PAYROLL_2027_APPROVAL_ENABLED?RULE_SET_2027_RELEASE:calculated.ruleVersion,employeeId:x.employee_id,
     employeeName:x.employee_name,electionId:elect.id,openingId:prior.id};}
   catch(err){throw new HttpError(409,'TAX_INPUT_UNSUPPORTED',
    `Employee ${x.employee_name}: ${err instanceof Error?err.message:'tax input invalid'}`);}
@@ -574,7 +574,7 @@ export async function approveTax(user:string,unit:string,run:string){
    'Prepare a native withholding preview first.');
   if(existing.status!=='draft')throw new HttpError(409,'TAX_NOT_DRAFT',
    'Only tax previews in draft can be approved.');
-  if(existing.tax_rule_version===RULE_SET_2027||existing.pay_date?.startsWith('2027-'))throw new HttpError(409,'TAX_2027_CANDIDATE_ONLY','2027 calculations are candidate drafts; approval requires a separately validated production rules release.');
+  if(existing.pay_date?.startsWith('2027-')&&(!env.PAYROLL_2027_REVIEW_ENABLED||!env.PAYROLL_2027_APPROVAL_ENABLED||existing.tax_rule_version!==RULE_SET_2027_RELEASE))throw new HttpError(409,'TAX_2027_CANDIDATE_ONLY','2027 calculations are candidate drafts; approval requires a separately validated production rules release.');
   const prepared=await c.query<{metadata:{reimbursementsVerifiedNonTaxable?:boolean}}>(`
     SELECT metadata FROM payroll_tax_events
     WHERE calculation_id=$1 AND action='prepared'

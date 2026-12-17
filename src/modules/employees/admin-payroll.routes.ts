@@ -1,3 +1,6 @@
+import {remittanceSchema,remittancePreview,postRemittance} from './payroll-remittance.service.js';
+import {HttpError} from '../../lib/http-error.js';
+import {annualInputSchema,annualContext,prepareAnnual,listAnnual,annualDetail,reviewAnnual} from './payroll-annual.service.js';
 import {settlementSchema,settlementPreview,postSettlement} from './payroll-settlement.service.js';
 import {shiftCompensationSchema,listShiftCompensation,setShiftCompensation} from './payroll-compensation.service.js';
 import {adminPtoRequests,ptoReviewSchema,reviewPtoRequest} from './employee-pto.service.js';
@@ -244,9 +247,35 @@ adminPayrollRouter.post('/tax/external-records',async(req,res)=>{
  res.status(201).json(await recordExternalTax(req.auth!.userId,unit(req),externalTaxSchema.parse(req.body)));
 });
 
+adminPayrollRouter.get('/tax/external-records/:recordId/settlement',async(req,res)=>{
+ res.setHeader('Cache-Control','private, no-store');res.json(await remittancePreview(req.auth!.userId,unit(req),requireRouteParam(req,'recordId')));
+});
+adminPayrollRouter.post('/tax/external-records/:recordId/settlement',async(req,res)=>{
+ res.status(201).json(await postRemittance(req.auth!.userId,unit(req),requireRouteParam(req,'recordId'),remittanceSchema.parse(req.body)));
+});
+adminPayrollRouter.get('/annual/context',async(req,res)=>{
+ res.setHeader('Cache-Control','private, no-store');res.json(await annualContext(req.auth!.userId,unit(req),z.coerce.number().int().min(2026).max(2027).parse(req.query.year)));
+});
+adminPayrollRouter.get('/annual',async(req,res)=>{
+ res.setHeader('Cache-Control','private, no-store');res.json(await listAnnual(req.auth!.userId,unit(req)));
+});
+adminPayrollRouter.post('/annual',async(req,res)=>{
+ res.setHeader('Cache-Control','private, no-store');res.status(201).json(await prepareAnnual(req.auth!.userId,unit(req),annualInputSchema.parse(req.body)));
+});
+adminPayrollRouter.get('/annual/:packetId',async(req,res)=>{
+ res.setHeader('Cache-Control','private, no-store');res.json(await annualDetail(req.auth!.userId,unit(req),requireRouteParam(req,'packetId')));
+});
+adminPayrollRouter.get('/annual/:packetId/worksheet',async(req,res)=>{
+ const detail=(await annualDetail(req.auth!.userId,unit(req),requireRouteParam(req,'packetId'))).data;
+ if(detail.stale)throw new HttpError(409,'ANNUAL_PAYROLL_REVIEW_REQUIRED','Prepare a new packet before exporting.');
+ res.setHeader('Cache-Control','private, no-store');res.setHeader('Content-Disposition','attachment; filename="Pioneer-Annual-Payroll-'+detail.year+'-worksheet.json"');res.json(detail);
+});
+adminPayrollRouter.post('/annual/:packetId/review',async(req,res)=>{
+ z.object({reviewed:z.literal(true)}).strict().parse(req.body);res.json(await reviewAnnual(req.auth!.userId,unit(req),requireRouteParam(req,'packetId')));
+});
 adminPayrollRouter.get('/filings/context',async(req,res)=>{
  res.setHeader('Cache-Control','private, no-store');
- res.json(await filingContext(req.auth!.userId,unit(req),z.coerce.number().int().min(3).max(4).parse(req.query.quarter)));
+ res.json(await filingContext(req.auth!.userId,unit(req),z.coerce.number().int().min(1).max(4).parse(req.query.quarter),z.coerce.number().int().min(2026).max(2027).default(2026).parse(req.query.year)));
 });
 adminPayrollRouter.get('/filings',async(req,res)=>{
  res.setHeader('Cache-Control','private, no-store');res.json(await listFilings(req.auth!.userId,unit(req)));
@@ -260,6 +289,11 @@ adminPayrollRouter.get('/filings/:packetId',async(req,res)=>{
 adminPayrollRouter.post('/filings/:packetId/review',async(req,res)=>{
  const input=z.object({reviewed:z.literal(true)}).strict().parse(req.body);void input;
  res.json(await reviewFiling(req.auth!.userId,unit(req),requireRouteParam(req,'packetId')));
+});
+adminPayrollRouter.get('/filings/:packetId/worksheet',async(req,res)=>{
+ const detail=(await filingDetail(req.auth!.userId,unit(req),requireRouteParam(req,'packetId'))).data;
+ if(detail.stale)throw new HttpError(409,'FILING_REVIEW_REQUIRED','Prepare a new packet before exporting.');
+ res.setHeader('Cache-Control','private, no-store');res.setHeader('Content-Disposition','attachment; filename="Pioneer-Filing-'+detail.year+'-Q'+detail.quarter+'-worksheet.json"');res.json(detail);
 });
 adminPayrollRouter.get('/filings/:packetId/form-941',async(req,res)=>{
  const file=await download941(req.auth!.userId,unit(req),requireRouteParam(req,'packetId'));

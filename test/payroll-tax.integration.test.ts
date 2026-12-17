@@ -1,3 +1,5 @@
+import {annualContext,prepareAnnual,reviewAnnual,annualDetail} from '../src/modules/employees/payroll-annual.service.js';
+import {remittancePreview,postRemittance} from '../src/modules/employees/payroll-remittance.service.js';
 import {settlementPreview,postSettlement} from '../src/modules/employees/payroll-settlement.service.js';
 import {filingContext,prepareFiling,reviewFiling,filingDetail,download941} from '../src/modules/employees/payroll-filing.service.js';
 import {PDFDocument} from 'pdf-lib';
@@ -194,7 +196,8 @@ test('v0.4.4 tax preview enforces signed elections, accurate YTD, immutable revi
   (e:unknown)=>typeof e==='object'&&e!==null&&'message' in e&&/omits known recorded paid wages/.test(String(e.message)));
  // A future-year rule is a preview, never an approved payable snapshot.
  const candidatePayDate='2027-01-08';
- const oldFlag=env.PAYROLL_2027_REVIEW_ENABLED;
+ const oldFlag=env.PAYROLL_2027_REVIEW_ENABLED,oldApproval=env.PAYROLL_2027_APPROVAL_ENABLED;
+ env.PAYROLL_2027_APPROVAL_ENABLED=false;
  try{
   env.PAYROLL_2027_REVIEW_ENABLED=false;
   await assert.rejects(knownWages(x.manager,x.unit,nextRun.id,{payDate:candidatePayDate}),bad(409));
@@ -208,8 +211,16 @@ test('v0.4.4 tax preview enforces signed elections, accurate YTD, immutable revi
   assert.equal(preview.status,'draft');
   assert.match(preview.taxRuleVersion,/2027.*candidate/);
   await assert.rejects(approveTax(x.manager,x.unit,nextRun.id),bad(409));
+  env.PAYROLL_2027_APPROVAL_ENABLED=true;
+  await assert.rejects(approveTax(x.manager,x.unit,nextRun.id),bad(409),'A candidate snapshot cannot be approved even after activation');
   await voidTax(x.manager,x.unit,nextRun.id,{reason:'Candidate rules review test; retain evidence'});
- }finally{env.PAYROLL_2027_REVIEW_ENABLED=oldFlag;}
+  const released=(await prepareTax(x.manager,x.unit,nextRun.id,{...prepare,payDate:candidatePayDate})).data;
+  assert.doesNotMatch(released.taxRuleVersion,/candidate/);
+  env.PAYROLL_2027_APPROVAL_ENABLED=false;
+  await assert.rejects(approveTax(x.manager,x.unit,nextRun.id),bad(409),'Activation required for released snapshot');
+  env.PAYROLL_2027_APPROVAL_ENABLED=true;
+  assert.equal((await approveTax(x.manager,x.unit,nextRun.id)).data.status,'approved');
+ }finally{env.PAYROLL_2027_REVIEW_ENABLED=oldFlag;env.PAYROLL_2027_APPROVAL_ENABLED=oldApproval;}
 
 
  assert.equal((await recordPayment(x.manager,x.unit,run.id,paymentInput)).data.id,payment.id,'Retry does not duplicate payment');
@@ -279,6 +290,36 @@ test('v0.4.4 tax preview enforces signed elections, accurate YTD, immutable revi
  assert.equal((await listPayments(x.manager,x.unit)).data[0].booksPaymentRecorded,true);
  await assert.rejects(postSettlement(x.manager,x.unit,payment.id,submit),bad(409));
  assert.equal((await settlementPreview(x.manager,x.unit,payment.id)).data.canPost,false);
+ const ac=(await annualContext(x.manager,x.otherUnit,2026)).data;
+ assert.equal(ac.paymentCount,1);
+ await assert.rejects(annualContext(x.worker,x.unit,2026),bad(403));
+ const annualInput={year:2026 as const,allWagesIncluded:true as const,ordinaryOhioToledoPayroll:true as const,identityAndWageClassificationVerified:true as const,futaFullCreditVerified:true,qualifiedOvertime:[{personKey:ac.persons[0].personKey,premiumCents:5000,evidence:'Synthetic FLSA overtime calculation'}],reviewReference:'Synthetic annual review evidence'};
+ const annual=(await prepareAnnual(x.manager,x.unit,annualInput)).data;
+ assert.equal(annual.figures.w3.box1,95000);assert.ok(annual.blockers.some(b=>b.includes('Year-to-date wage history')),'Unrepresented opening wages prevent annual review');
+ await assert.rejects(reviewAnnual(x.manager,x.unit,annual.id),bad(409));
+ const remittance={requestKey:id(),kind:'remittance' as const,authority:'irs' as const,formName:'941 deposit',periodStart:'2026-10-01',periodEnd:'2026-10-09',completedOn:'2026-10-09',amountCents:1000,confirmationReference:'BOOKS-'+x.entity,evidenceReference:'Synthetic completed tax payment confirmation',externallyCompleted:true as const};
+ const remit=(await recordExternalTax(x.manager,x.unit,remittance)).data;
+ await assert.rejects(remittancePreview(x.worker,x.unit,remit.id),bad(403));
+ const previewRemit=(await remittancePreview(x.manager,x.unit,remit.id)).data;
+ assert.equal(previewRemit.canPost,true,previewRemit.blockers.join('; '));
+ const remitInput={liabilityAccountId:mapping.federalPayrollTax,cashAccountId:mapping.cash,verifiedAccounts:true as const,verifiedNotAlreadyPosted:true as const,verifiedPeriodAllocation:true as const,evidenceReference:'Reconciled synthetic external tax deposit to bank'};
+ await assert.rejects(postRemittance(x.manager,x.unit,remit.id,{...remitInput,liabilityAccountId:mapping.federalUnemployment}),bad(409));
+ const postedRemit=(await postRemittance(x.manager,x.unit,remit.id,remitInput)).data;
+ assert.equal(postedRemit.bankTransferInitiated,false);
+ await assert.rejects(postRemittance(x.manager,x.unit,remit.id,remitInput),bad(409));
+ assert.equal((await annualDetail(x.manager,x.unit,annual.id)).data.stale,true);
+ const zeroEntity=id(),zeroUnit=id();
+ await pool.query("INSERT INTO legal_entities(id,legal_name,display_name,slug) VALUES($1,'Zero Wages Test','Zero Wages Test',$2)",[zeroEntity,'zero-'+zeroEntity]);
+ await pool.query("INSERT INTO business_units(id,legal_entity_id,name,slug) VALUES($1,$2,'Zero Wages Unit',$3)",[zeroUnit,zeroEntity,'zero-'+zeroUnit]);
+ const zeroAnnual=(await prepareAnnual(x.manager,zeroUnit,{...annualInput,qualifiedOvertime:[]})).data;
+ assert.equal(zeroAnnual.blockers.length,0);assert.equal(zeroAnnual.figures.paymentCount,0);
+ const nextQuarter=(await prepareFiling(x.manager,zeroUnit,{...filingInput,year:2027,quarter:1})).data;
+ t.mock.timers.enable({apis:['Date'],now:new Date('2027-04-03T12:00:00Z')});
+ try{
+  assert.equal((await reviewAnnual(x.manager,zeroUnit,zeroAnnual.id)).data.status,'reviewed');
+  assert.equal((await reviewFiling(x.manager,zeroUnit,nextQuarter.id)).data.status,'reviewed');
+  await assert.rejects(download941(x.manager,zeroUnit,nextQuarter.id),bad(409));
+ }finally{t.mock.timers.reset();}
  const oldDigest=report.reportDigest;
  const reversal={requestKey:id(),reason:'Check voided before delivery; full payment cancelled',
   evidenceReference:'Voided check retained in payroll records',fullPaymentVoidedOrReturned:true as const};
@@ -293,7 +334,7 @@ test('v0.4.4 tax preview enforces signed elections, accurate YTD, immutable revi
  assert.equal(report.totals.gross_cents,0);assert.notEqual(report.reportDigest,oldDigest);
  assert.match((await paymentStatement(x.manager,x.unit,payment.id)).data.html,/REVERSED PAYMENT RECORD/);
  await assert.rejects(recordPayment(x.manager,x.unit,run.id,{...paymentInput,requestKey:id(),reference:'REISSUE'}),bad(409));
- assert.equal((await pool.query('SELECT id FROM journal_entries WHERE business_unit_id=$1',[x.unit])).rows.length,2,
+ assert.equal((await pool.query('SELECT id FROM journal_entries WHERE business_unit_id=$1',[x.unit])).rows.length,3,
   'Payment reversal never silently reverses or double-posts the reviewed Books settlement');
 
  const external={requestKey:id(),kind:'remittance' as const,authority:'irs' as const,
@@ -305,7 +346,7 @@ test('v0.4.4 tax preview enforces signed elections, accurate YTD, immutable revi
  assert.equal(taxRecord.transmittedByPioneer,false);
  assert.equal((await recordExternalTax(x.manager,x.unit,external)).data.id,taxRecord.id);
  await assert.rejects(recordExternalTax(x.manager,x.unit,{...external,requestKey:id()}),bad(409));
- assert.equal((await listExternalTax(x.manager,x.unit)).data.length,1);
+ assert.equal((await listExternalTax(x.manager,x.unit)).data.length,2);
  assert.equal((await listExternalTax(x.manager,x.otherUnit)).data.length,0);
  await assert.rejects(pool.query('DELETE FROM payroll_tax_external_records WHERE id=$1',[taxRecord.id]));
 
