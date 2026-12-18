@@ -6,6 +6,9 @@ import {HttpError} from '../../lib/http-error.js';
 import {assertLegalEntityPermission} from '../access/authorization.service.js';
 import {filingSource} from './payroll-filing.service.js';
 import {annualFigures,type AnnualPayment} from './payroll-annual-math.js';
+import {officialAnnualFormSchema} from './payroll-annual-form-input.js';
+import {official940,officialW2,officialW3,officialToledoW3} from './payroll-annual-form-pdf.js';
+import {w2LocalRows,form940Figures,toledoFormFigures} from './payroll-annual-form-math.js';
 const yearSchema=z.union([z.literal(2026),z.literal(2027)]);
 export const annualInputSchema=z.object({year:yearSchema,allWagesIncluded:z.literal(true),ordinaryOhioToledoPayroll:z.literal(true),
  identityAndWageClassificationVerified:z.literal(true),futaFullCreditVerified:z.boolean(),
@@ -40,8 +43,8 @@ function calculate(s:Awaited<ReturnType<typeof source>>,input:Input){
  const futaDeposits=s.records.filter(r=>r.kind==='remittance'&&r.authority==='irs'&&/^(form\s+)?940(?:\s|$)/i.test(r.form_name)&&r.period_start>=input.year+'-01-01'&&r.period_end<=input.year+'-12-31');
  return{year:input.year,version:'annual-ordinary-wages-v1',employerName:s.name,units:s.units,figures,blockers:[...new Set(blockers)],
   futaRecordedDepositCents:futaDeposits.reduce((n,r)=>n+Number(r.amount_cents),0),externalRecords:s.records,paymentIds:payments.map(x=>x.id),
-  scope:'Employer-wide ordinary Ohio resident, Toledo workplace wages. Worksheets only — not official W-2, W-3, Form 940, Ohio or Toledo returns.',
-  conditions:'Confirm legal names, SSNs, addresses, all W-2 boxes, tax adjustments, annual state/local reconciliations and agency deposits independently. No SSNs are included. Transfer verified amounts to current official forms or the relevant filing portal.'};
+  scope:'Employer-wide ordinary Ohio resident, Toledo workplace wages. Prepare the annual worksheet, then generate supported year-specific forms from the reviewed packet.',
+  conditions:'Confirm legal names, SSNs, addresses, W-2 box treatment, annual reconciliation, deposits and tax adjustments independently. No SSNs are included in the saved packet. Official forms require a closed, reviewed, current packet and confirmed identity; SSA and Ohio electronic submission remain separate.'};
 }
 async function audit(c:PoolClient,user:string,entity:string,id:string,action:string){await c.query("INSERT INTO audit_log(actor_user_id,legal_entity_id,action,resource_type,resource_id,metadata) VALUES($1,$2,$3,'payroll_annual_packet',$4,'{}')",[user,entity,action,id]);}
 export async function annualContext(user:string,unit:string,year:number){yearSchema.parse(year);const entity=await scope(user,unit);return tx(async c=>{
@@ -69,3 +72,55 @@ export async function reviewAnnual(user:string,unit:string,id:string){const enti
  await c.query('INSERT INTO payroll_annual_reviews(packet_id,reviewed_by_user_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,user]);
  await audit(c,user,entity,id,'payroll.annual.reviewed');return{data:{id,status:'reviewed',filed:false}};
 });}
+
+// Official downloads are generated in memory from recognized source evidence and
+// just-in-time identity input. Never store or log employee SSNs or addresses here.
+export async function downloadOfficialAnnual(user:string,unit:string,id:string,raw:unknown){
+ const result=officialAnnualFormSchema.safeParse(raw);
+ if(!result.success)throw new HttpError(400,'ANNUAL_FORM_INPUT_INVALID','Verify all required identity, account and form-specific reconciliation inputs. Form generation was blocked.');
+ const input=result.data,entity=await scope(user,unit);
+ return tx(async c=>{
+  await c.query('SELECT id FROM legal_entities WHERE id=$1 FOR UPDATE',[entity]);
+  const p=await load(c,entity,id),s=await source(c,entity,p.tax_year);
+  if(hash(s)!==p.source_digest)throw fail('Payroll or tax evidence changed. Prepare a new packet.');
+  if(!p.reviewed_at||!closed(p.tax_year)||p.snapshot.blockers.length)throw fail('Review a complete closed-year packet before generating official forms.');
+  // Recalculate, rather than relying on a historical snapshot with outdated rule assumptions.
+  const current=calculate(s,annualInputSchema.parse(p.inputs));
+  if(current.blockers.length||p.snapshot.version!==current.version||hash(current.figures)!==hash(p.snapshot.figures))
+   throw fail('Annual figures or preparation rules changed. Prepare and review a fresh packet.');
+  if(s.payments.some(r=>Number(r.statement?.amounts?.reimbursement_cents??0)!==0))
+   throw fail('Payroll includes reimbursements. Verify their official return treatment separately before generating these ordinary-wage forms.');
+  const year=p.tax_year,packet={year,employerName:current.employerName,figures:current.figures,externalRecords:current.externalRecords};
+  let filename:string,pdf:Uint8Array;
+  if(input.kind==='form-940'){
+   if(year!==2026)throw fail('The official 2027 Form 940 is not yet installed.');
+   if(!p.inputs.futaFullCreditVerified&&current.figures.futa.taxableWages)throw fail('Full FUTA credit eligibility must be independently verified.');
+   try{form940Figures(packet.figures,packet.externalRecords,year,input.priorCreditCents);}
+   catch{throw fail('FUTA amounts, accruals or deposit periods require reconciliation before official Form 940 generation.');}
+   filename='Form-940-'+year+'-unsigned.pdf';
+   try{pdf=await official940(packet,input);}catch{throw fail('The verified data did not fit the official Form 940 template. Check identity and field lengths.');}
+  }else if(input.kind==='form-w2'){
+   const person=packet.figures.people.find(r=>r.personKey===input.employee.personKey);
+   if(!person)throw new HttpError(404,'ANNUAL_PERSON_NOT_FOUND','Employee is not part of the reviewed annual packet.');
+   if(!input.employer.ohioAccount)throw fail('Enter the verified Ohio employer withholding account ID.');
+   try{w2LocalRows(person);}catch{throw fail('This employee requires additional local W-2 rows. Prepare these separately without omitting any locality.');}
+   filename='Form-W2-'+year+'-'+(input.copy==='employee'?'employee-copies':'employer-local-copies')+'.pdf';
+   try{pdf=await officialW2(packet,input);}catch{throw fail('The verified data did not fit the official Form W-2. Check names, addresses, and account field lengths.');}
+  }else if(input.kind==='form-w3'){
+   if(!packet.figures.people.length)throw fail('There are no W-2 statements to transmit for this employer and year.');
+   if(!input.employer.ohioAccount)throw fail('Enter the verified Ohio employer withholding account ID.');
+   try{packet.figures.people.forEach(w2LocalRows);}catch{throw fail('An employee has additional local W-2 rows; prepare and reconcile those statements before W-3.');}
+   filename='Form-W3-'+year+'-informational-DO-NOT-FILE.pdf';
+   try{pdf=await officialW3(packet,input);}catch{throw fail('The verified data did not fit the official Form W-3 template. Check identity and field lengths.');}
+  }else{
+   if(year!==2026)throw fail('The official 2027 Toledo W-3 is not yet installed.');
+   try{toledoFormFigures(packet.figures,packet.externalRecords,year);packet.figures.people.forEach(w2LocalRows);}
+   catch{throw fail('Reconcile Toledo remittances to individual withholding months and local W-2 statements before generating the return.');}
+   filename='Toledo-W3-'+year+'-unsigned.pdf';
+   try{pdf=await officialToledoW3(packet,input);}catch{throw fail('The verified data did not fit the official Toledo W-3 template. Check identity and field lengths.');}
+  }
+  // No identity input or document bytes are written to the database.
+  await audit(c,user,entity,id,'payroll.annual.form_downloaded.'+input.kind);
+  return{filename,pdf};
+ });
+}

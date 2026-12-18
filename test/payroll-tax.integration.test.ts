@@ -1,4 +1,4 @@
-import {annualContext,prepareAnnual,reviewAnnual,annualDetail} from '../src/modules/employees/payroll-annual.service.js';
+import {annualContext,prepareAnnual,reviewAnnual,annualDetail,downloadOfficialAnnual} from '../src/modules/employees/payroll-annual.service.js';
 import {remittancePreview,postRemittance} from '../src/modules/employees/payroll-remittance.service.js';
 import {settlementPreview,postSettlement} from '../src/modules/employees/payroll-settlement.service.js';
 import {filingContext,prepareFiling,reviewFiling,filingDetail,download941} from '../src/modules/employees/payroll-filing.service.js';
@@ -313,10 +313,15 @@ test('v0.4.4 tax preview enforces signed elections, accurate YTD, immutable revi
  await pool.query("INSERT INTO business_units(id,legal_entity_id,name,slug) VALUES($1,$2,'Zero Wages Unit',$3)",[zeroUnit,zeroEntity,'zero-'+zeroUnit]);
  const zeroAnnual=(await prepareAnnual(x.manager,zeroUnit,{...annualInput,qualifiedOvertime:[]})).data;
  assert.equal(zeroAnnual.blockers.length,0);assert.equal(zeroAnnual.figures.paymentCount,0);
+ const officialInput={kind:'form-940',employer:{ein:'12-3456789',street:'123 Test St',city:'Toledo',state:'OH',zip:'43604',ohioAccount:'',signerName:'Test Manager',signerTitle:'Owner',phone:'419-555-0100'},verifiedIdentityAndAmounts:true,ordinaryOriginalReturn:true,form940Required:true,fullCreditAndDepositsVerified:true,priorCreditCents:0,overpaymentChoice:'carry_forward',noExemptPaymentsOrAdjustments:true};
+ await assert.rejects(downloadOfficialAnnual(x.manager,zeroUnit,zeroAnnual.id,officialInput),bad(409));
+ await assert.rejects(downloadOfficialAnnual(x.worker,zeroUnit,zeroAnnual.id,officialInput),bad(403));
  const nextQuarter=(await prepareFiling(x.manager,zeroUnit,{...filingInput,year:2027,quarter:1})).data;
  t.mock.timers.enable({apis:['Date'],now:new Date('2027-04-03T12:00:00Z')});
  try{
   assert.equal((await reviewAnnual(x.manager,zeroUnit,zeroAnnual.id)).data.status,'reviewed');
+  const official=await downloadOfficialAnnual(x.manager,zeroUnit,zeroAnnual.id,officialInput);
+  assert.equal(official.filename,'Form-940-2026-unsigned.pdf');assert.equal(Buffer.from(official.pdf).subarray(0,4).toString(),'%PDF');
   assert.equal((await reviewFiling(x.manager,zeroUnit,nextQuarter.id)).data.status,'reviewed');
   await assert.rejects(download941(x.manager,zeroUnit,nextQuarter.id),bad(409));
  }finally{t.mock.timers.reset();}
