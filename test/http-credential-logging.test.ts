@@ -51,3 +51,18 @@ test('HTTP logging omits incoming and outgoing credential headers', async () => 
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 });
+
+test('Malformed JSON containing identity data is rejected without echoing raw input', async () => {
+  const {errorHandler}=await import('../src/middleware/error-handler.js');
+  const app=express();
+  app.use(express.json());
+  app.post('/official-form', (_req,res)=>{res.json({ok:true});});
+  app.use(errorHandler);
+  const server=app.listen(0,'127.0.0.1');
+  try{
+    await new Promise<void>((resolve,reject)=>{if(server.listening)return resolve();server.once('listening',resolve);server.once('error',reject);});
+    const response=await fetch('http://127.0.0.1:'+(server.address() as AddressInfo).port+'/official-form',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"ssn":"synthetic-confidential-identity", broken}'});
+    assert.equal(response.status,400);
+    assert(!((await response.text()).includes('synthetic-confidential-identity')));
+  }finally{await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
+});

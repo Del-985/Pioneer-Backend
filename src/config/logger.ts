@@ -7,7 +7,7 @@ import { env } from './env.js';
 export const loggerOptions: LoggerOptions = {
   level: env.LOG_LEVEL,
   redact: {
-    paths: ['req.headers', 'res.headers'],
+    paths: ['req.headers', 'res.headers', 'req.body', 'req.rawBody', 'err.body'],
     remove: true,
   },
   base: {

@@ -14,6 +14,14 @@ export const notFoundHandler: RequestHandler = (req, res) => {
 };
 
 export const errorHandler: ErrorRequestHandler = (error, req, res, _next) => {
+  // JSON parser errors can carry the raw request body, including payroll identity
+  // data, and their messages may contain excerpts. Never log or echo either.
+  const bodyError = error?.type;
+  if (bodyError === 'entity.parse.failed' || bodyError === 'request.aborted' || bodyError === 'request.size.invalid' || bodyError === 'entity.too.large') {
+    const tooLarge = bodyError === 'entity.too.large';
+    res.status(tooLarge ? 413 : 400).json({ error: { code: tooLarge ? 'BODY_TOO_LARGE' : 'INVALID_REQUEST_BODY', message: tooLarge ? 'The request body is too large.' : 'The request body is invalid.' } });
+    return;
+  }
   if (error instanceof ZodError) {
     res.status(400).json({
       error: {
