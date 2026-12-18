@@ -1,3 +1,4 @@
+import {noSsn,ssnNotice} from './personnel-safety.js';
 import {createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import {z} from 'zod';
@@ -22,10 +23,10 @@ export const deductionRuleSchema=z.object({
     message:'Document employee authorization before activating a voluntary deduction.'});
 });
 export const nativePrepareSchema=z.object({
-  notes:z.string().trim().max(2000).optional(),
+  notes:z.string().trim().max(2000).refine(noSsn,ssnNotice).optional(),
 }).strict();
 export const nativeVoidSchema=z.object({
-  reason:z.string().trim().min(12).max(1000),
+  reason:z.string().trim().min(12).max(1000).refine(noSsn,ssnNotice),
 }).strict();
 type Run={id:string;legal_entity_id:string;business_unit_id:string;
  period_start:string;period_end:string;status:string;gross_cents:string};

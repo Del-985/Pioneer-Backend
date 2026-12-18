@@ -1,3 +1,4 @@
+import {noSsn,ssnNotice} from './personnel-safety.js';
 import {z} from 'zod';
 import type {PoolClient} from 'pg';
 import {pool} from '../../db/pool.js';
@@ -20,7 +21,7 @@ export const settlementSchema=z.object({
   federalUnemployment:uuid.optional(),ohioUnemployment:uuid.optional(),
  }).strict(),
  verifiedAccounts:z.literal(true),verifiedNotAlreadyPosted:z.literal(true),
- evidenceReference:z.string().trim().min(12).max(500),
+ evidenceReference:z.string().trim().min(12).max(500).refine(noSsn,ssnNotice),
 }).strict();
 const conflict=(message:string)=>new HttpError(409,'PAYROLL_SETTLEMENT_REVIEW',message);
 function cents(value:unknown){if(typeof value!=='number'||!Number.isSafeInteger(value)||value<0)throw conflict('Invalid frozen payroll amount. Reconcile the payment before posting.');return value;}

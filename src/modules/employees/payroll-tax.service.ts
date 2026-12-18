@@ -1,3 +1,4 @@
+import {noSsn,ssnNotice} from './personnel-safety.js';
 import {createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import {z} from 'zod';
@@ -12,8 +13,8 @@ import {knownWageMinimum,belowKnownWages} from './payroll-ytd.js';
 const uuid=z.string().uuid();
 const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const safeCents=z.number().int().min(0).max(5000000000);
-const proof=z.string().trim().min(12).max(240);
-export const electionSchema=z.object({
+const proof=z.string().trim().min(12).max(240).refine(noSsn,ssnNotice);
+const electionValues=z.object({
  employeeId:uuid,effectiveOn:date,w4FormYear:z.number().int().min(2020).max(2027),
  federalStatus:z.enum(['single','married_joint','head_of_household']),
  federalExempt:z.boolean().default(false),federalExemptionYear:z.number().int().min(2020).max(2027).optional(),
@@ -26,7 +27,7 @@ export const electionSchema=z.object({
  schoolDistrictBasis:z.enum(['none','earned_income','traditional']),
  schoolDistrictRateBps:z.number().int().min(0).max(500),
  toledoWorkplaceConfirmed:z.boolean(),
- signedFederalW4OnFile:z.literal(true),signedOhioIt4OnFile:z.literal(true),
+ signedFederalW4OnFile:z.boolean(),signedOhioIt4OnFile:z.boolean(),
  verifiedSchoolDistrict:z.literal(true),recordReference:proof,
 }).strict().superRefine((x,ctx)=>{
  if(x.schoolDistrictBasis==='none'&&(x.schoolDistrictCode!=='none'||x.schoolDistrictRateBps!==0))
@@ -40,6 +41,7 @@ export const electionSchema=z.object({
  if(!x.toledoWorkplaceConfirmed)
   ctx.addIssue({code:'custom',message:'This version supports exclusively wages verified as taxable to Toledo'});
 });
+export const electionSchema=electionValues.refine(x=>x.signedFederalW4OnFile&&x.signedOhioIt4OnFile,'Both signed certificates must be on file for manual transcription.');
 export const openingSchema=z.object({
  employeeId:uuid,payDate:date,legalEmployerOnly:z.literal(true),
  priorFutaWagesCents:safeCents,priorOhioUiWagesCents:safeCents,
@@ -56,9 +58,9 @@ export const taxPrepareSchema=z.object({
  payDate:date,employerTaxes:employerTaxSchema,
  regularPayrollVerified:z.literal(true),
  reimbursementsVerifiedNonTaxable:z.boolean().default(false),
- notes:z.string().trim().max(2000).optional(),
+ notes:z.string().trim().max(2000).refine(noSsn,ssnNotice).optional(),
 }).strict();
-export const taxVoidSchema=z.object({reason:z.string().trim().min(12).max(1000)}).strict();
+export const taxVoidSchema=z.object({reason:z.string().trim().min(12).max(1000).refine(noSsn,ssnNotice)}).strict();
 type TaxElectionDB={
  id:string;employee_id:string;business_unit_id:string;legal_entity_id:string;
  federal_exempt:boolean;federal_exemption_year:number|null;ohio_extra_cents:string;
@@ -68,7 +70,7 @@ type TaxElectionDB={
  federal_step4c_extra_cents:string;ohio_it4_exemptions:number;
  school_district_code:string;school_district_basis:Election['schoolDistrictBasis'];
  school_district_rate_bps:number;toledo_workplace_confirmed:boolean;
- signed_federal_w4_on_file:boolean;signed_ohio_it4_on_file:boolean;
+ federal_default:boolean;ohio_default:boolean;signed_federal_w4_on_file:boolean;signed_ohio_it4_on_file:boolean;
  verified_school_district:boolean;record_reference:string;
  employee_name?:string;
 };
@@ -160,7 +162,7 @@ const electionFields=`SELECT e.id,e.employee_id,e.business_unit_id,e.legal_entit
  e.federal_step4b_deductions_cents::text,e.federal_step4c_extra_cents::text,
  e.ohio_it4_exemptions,e.school_district_code,e.school_district_basis,
  e.school_district_rate_bps,e.toledo_workplace_confirmed,
- e.signed_federal_w4_on_file,e.signed_ohio_it4_on_file,
+ e.federal_default,e.ohio_default,e.signed_federal_w4_on_file,e.signed_ohio_it4_on_file,
  e.verified_school_district,e.record_reference`;
 function mapElection(e:TaxElectionDB){
  return{id:e.id,employeeId:e.employee_id,employeeName:e.employee_name,
@@ -177,7 +179,7 @@ function mapElection(e:TaxElectionDB){
   schoolDistrictBasis:e.school_district_basis,
   schoolDistrictRateBps:e.school_district_rate_bps,
   toledoWorkplaceConfirmed:e.toledo_workplace_confirmed,
-  signedFederalW4OnFile:e.signed_federal_w4_on_file,
+  federalDefault:e.federal_default,ohioDefault:e.ohio_default,signedFederalW4OnFile:e.signed_federal_w4_on_file,
   signedOhioIt4OnFile:e.signed_ohio_it4_on_file,
   verifiedSchoolDistrict:e.verified_school_district,
   recordReference:e.record_reference,
@@ -191,14 +193,22 @@ export async function addElection(user:string,unit:string,
  requireDate(input.effectiveOn);
  if(input.w4FormYear>Number(input.effectiveOn.slice(0,4)))throw new HttpError(400,'TAX_ELECTION_DATE_MISMATCH','The W-4 form year cannot be later than its effective year.');
  if(input.w4FormYear===2027&&!env.PAYROLL_2027_REVIEW_ENABLED)throw new HttpError(409,'TAX_2027_REVIEW_DISABLED','2027 signed-document transcription is disabled until candidate review is enabled.');
- return tx(async c=>{
+ return tx(c=>storeElection(c,user,unit,parsed,false,false,false));
+}
+// Only the scoped onboarding review can select a missing-form fallback.
+export async function storeElection(c:PoolClient,user:string,unit:string,raw:z.input<typeof electionSchema>,federalDefault:boolean,ohioDefault:boolean,revision:boolean){
+ const input=electionValues.parse(raw);
+ if(input.signedFederalW4OnFile===federalDefault||input.signedOhioIt4OnFile===ohioDefault)throw new HttpError(400,'INVALID_TAX_SOURCE','Check withholding sources.');
+ requireDate(input.effectiveOn);
+ if(input.w4FormYear>Number(input.effectiveOn.slice(0,4)))throw new HttpError(400,'TAX_ELECTION_DATE_MISMATCH','W-4 year is after its effective date.');
+ if(!federalDefault&&input.w4FormYear===2027&&!env.PAYROLL_2027_REVIEW_ENABLED)throw new HttpError(409,'TAX_2027_REVIEW_DISABLED','2027 payroll review is not enabled.');
   // Serialize source changes and approvals in this business to avoid stale approvals.
   await c.query('SELECT id FROM business_units WHERE id=$1 FOR UPDATE',[unit]);
   const entity=await scopedUnit(c,unit,input.employeeId);
   const existing=await c.query(`SELECT id FROM payroll_tax_elections
    WHERE employee_id=$1 AND effective_on=$2`,
    [input.employeeId,input.effectiveOn]);
-  if(existing.rows.length)throw new HttpError(409,'TAX_ELECTION_EXISTS',
+  if(existing.rows.length&&!revision)throw new HttpError(409,'TAX_ELECTION_EXISTS',
    'An election already exists for this employee and effective date. Add a new dated election.');
   const added=await c.query<{id:string}>(`
    INSERT INTO payroll_tax_elections(
@@ -208,24 +218,23 @@ export async function addElection(user:string,unit:string,
     federal_step4c_extra_cents,ohio_it4_exemptions,school_district_code,
     school_district_basis,school_district_rate_bps,toledo_workplace_confirmed,
     signed_federal_w4_on_file,signed_ohio_it4_on_file,verified_school_district,
-    record_reference,created_by_user_id,federal_exempt,federal_exemption_year,ohio_extra_cents)
+    record_reference,created_by_user_id,federal_exempt,federal_exemption_year,ohio_extra_cents,federal_default,ohio_default)
    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
-    $17,$18,$19,$20,$21,$22,$23,$24) RETURNING id`,
+    $17,$18,$19,$20,$21,$22,$23,$24,$25,$26) RETURNING id`,
    [entity,unit,input.employeeId,input.effectiveOn,input.w4FormYear,
     input.federalStatus,input.federalTwoJobs,input.federalStep3CreditsCents,
     input.federalStep4aIncomeCents,input.federalStep4bDeductionsCents,
     input.federalStep4cExtraCents,input.ohioIt4Exemptions,
     input.schoolDistrictCode,input.schoolDistrictBasis,input.schoolDistrictRateBps,
-    input.toledoWorkplaceConfirmed,input.signedFederalW4OnFile,
-    input.signedOhioIt4OnFile,input.verifiedSchoolDistrict,
-    input.recordReference,user,input.federalExempt??false,input.federalExemptionYear??null,input.ohioExtraCents??0]);
+    input.toledoWorkplaceConfirmed,!federalDefault,
+    !ohioDefault,input.verifiedSchoolDistrict,
+    input.recordReference,user,input.federalExempt??false,input.federalExemptionYear??null,input.ohioExtraCents??0,federalDefault,ohioDefault]);
   await c.query(`INSERT INTO audit_log(actor_user_id,business_unit_id,action,
     resource_type,resource_id,metadata) VALUES($1,$2,'payroll.tax.election.saved',
     'payroll_tax_election',$3,$4::jsonb)`,[user,unit,added.rows[0]!.id,
     JSON.stringify({employeeId:input.employeeId,effectiveOn:input.effectiveOn,
-      verified:true,documentReference:input.recordReference})]);
+      verified:true,federalDefault,ohioDefault})]);
   return{data:{id:added.rows[0]!.id}};
- });
 }
 export async function listElections(user:string,unit:string){
  await assertBusinessUnitPermission(user,unit,'payroll.tax.read');
@@ -372,12 +381,12 @@ async function findTax(c:PoolClient,unit:string,run:string,lock=false){
 // Actual completed native payments are independently scoped to this legal employer and person.
 // Do not include accruals, estimates, reversed payments or unverified external wage evidence.
 async function knownPaidGross(c:PoolClient,entity:string,personKeys:string[],payDate:string,run:string){
- const result=await c.query<{person_key:string;gross:string;has_later:boolean}>(`SELECT p.person_key,
+ const result=await c.query<{person_key:string;gross:string;has_later:boolean}>(`SELECT p.stable_person AS person_key,
   coalesce(sum((p.statement->'amounts'->>'gross_cents')::bigint) FILTER (WHERE p.pay_date<=$3::date),0)::text AS gross,
-  bool_or(p.pay_date>$3::date) AS has_later FROM payroll_payments p
+  bool_or(p.pay_date>$3::date) AS has_later FROM payroll_person_payments p
   LEFT JOIN payroll_payment_reversals v ON v.payment_id=p.id
-  WHERE p.legal_entity_id=$1 AND p.person_key=ANY($2::text[]) AND v.id IS NULL
-  AND p.payroll_run_id<>$4::uuid AND extract(year FROM p.pay_date)=extract(year FROM $3::date) GROUP BY p.person_key`,[entity,personKeys,payDate,run]);
+  WHERE p.legal_entity_id=$1 AND p.stable_person=ANY($2::text[]) AND v.id IS NULL
+  AND p.payroll_run_id<>$4::uuid AND extract(year FROM p.pay_date)=extract(year FROM $3::date) GROUP BY p.stable_person`,[entity,personKeys,payDate,run]);
  return new Map(result.rows.map(r=>[r.person_key,{gross:fNumber(r.gross),hasLater:r.has_later}]));
 }
 export const knownWagesQuerySchema=z.object({payDate:date}).strict();
@@ -387,7 +396,7 @@ export async function knownWages(user:string,unit:string,run:string,input:z.infe
  return tx(async c=>{
   const native=await getNative(c,unit,run);
   if(payDate<native.period_end)throw new HttpError(409,'TAX_RULE_DATE_UNSUPPORTED','Actual pay date must be on or after the period end.');
-  const employees=await c.query<{employee_id:string;employee_name:string;person_key:string}>(`SELECT l.employee_id,e.display_name AS employee_name,coalesce(e.user_id::text,e.id::text) AS person_key FROM payroll_native_employee_lines l JOIN employees e ON e.id=l.employee_id AND e.business_unit_id=l.business_unit_id WHERE l.calculation_id=$1 AND l.business_unit_id=$2 ORDER BY e.display_name,e.id`,[native.id,unit]);
+  const employees=await c.query<{employee_id:string;employee_name:string;person_key:string}>(`SELECT l.employee_id,e.display_name AS employee_name,e.payroll_person_id::text AS person_key FROM payroll_native_employee_lines l JOIN employees e ON e.id=l.employee_id AND e.business_unit_id=l.business_unit_id WHERE l.calculation_id=$1 AND l.business_unit_id=$2 ORDER BY e.display_name,e.id`,[native.id,unit]);
   const records=await knownPaidGross(c,native.legal_entity_id,employees.rows.map(x=>x.person_key),payDate,run);
   return{data:employees.rows.map(e=>{const r=records.get(e.person_key);return{employeeId:e.employee_id,employeeName:e.employee_name,payDate,knownRecordedGrossCents:r?.gross??0,hasLaterPayments:r?.hasLater??false,reviewRequired:true,...knownWageMinimum(r?.gross??0,payDate)};})};
  });
@@ -406,7 +415,7 @@ async function calcSource(c:PoolClient,unit:string,run:string,
  if(payDate<end)
   throw new HttpError(409,'TAX_RULE_DATE_UNSUPPORTED','Actual pay date must be on or after the period end.');
  const q=await c.query<NativeLineDB>(`
-  SELECT l.employee_id,e.display_name employee_name,coalesce(e.user_id::text,e.id::text) AS person_key,
+  SELECT l.employee_id,e.display_name employee_name,e.payroll_person_id::text AS person_key,
     l.gross_cents::text,l.voluntary_deduction_cents::text,
     l.reimbursement_cents::text,l.adjustment_details
   FROM payroll_native_employee_lines l
@@ -425,7 +434,8 @@ async function calcSource(c:PoolClient,unit:string,run:string,
    FROM payroll_tax_elections e WHERE e.business_unit_id=$1
     AND e.legal_entity_id=$2 AND e.employee_id=ANY($3::uuid[])
     AND e.effective_on<=$4::date
-   ORDER BY e.employee_id,e.effective_on DESC`,
+    AND (e.cycle=(SELECT onboarding_cycle FROM employees WHERE id=e.employee_id) OR (e.cycle IS NULL AND NOT EXISTS (SELECT 1 FROM employment_history WHERE employee_id=e.employee_id)))
+   ORDER BY e.employee_id,e.effective_on DESC,e.created_at DESC`,
   [unit,native.legal_entity_id,ids,payDate]);
  const openings=await c.query<OpeningDB>(`
    SELECT id,employee_id,pay_date::text,legal_employer_only,
@@ -448,7 +458,7 @@ async function calcSource(c:PoolClient,unit:string,run:string,
     prior.prior_futa_wages_cents===null||prior.prior_ohio_ui_wages_cents===null)
    throw new HttpError(409,'TAX_YTD_MISSING',
     'Verify each employee\'s prior wages paid by this legal employer, in the pay-date calendar year, before this payment.');
-  if(!elect.signed_federal_w4_on_file||!elect.signed_ohio_it4_on_file||
+  if((!elect.signed_federal_w4_on_file&&!elect.federal_default)||(!elect.signed_ohio_it4_on_file&&!elect.ohio_default)||
     !elect.verified_school_district)
    throw new HttpError(409,'TAX_ELECTION_UNVERIFIED',
     'Signed federal and Ohio tax documents and residence district must be verified.');

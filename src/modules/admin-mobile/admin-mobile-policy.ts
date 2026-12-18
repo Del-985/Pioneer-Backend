@@ -3,6 +3,7 @@ const slug='[a-z0-9]+(?:-[a-z0-9]+)*';
 const unit='/business-units/'+uuid;
 const exact=(path:string)=>new RegExp('^'+path+'/?$','i');
 const reads=[
+ exact(unit+'/employees/'+uuid+'/onboarding/checklist'),
  exact('/overview'),exact('/legal-entities'),exact('/business-units'),exact('/users'),
  exact('/reporting/consolidated'),exact('/access/(roles|permissions)'),exact('/sites/'+slug),
  exact('/users/'+uuid+'/(role-assignments|security/sessions)'),

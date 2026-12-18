@@ -1,3 +1,4 @@
+import {personnelLimit} from './personnel.routes.js';
 import {remittanceSchema,remittancePreview,postRemittance} from './payroll-remittance.service.js';
 import {HttpError} from '../../lib/http-error.js';
 import {annualInputSchema,annualContext,prepareAnnual,listAnnual,annualDetail,reviewAnnual,downloadOfficialAnnual} from './payroll-annual.service.js';
@@ -270,7 +271,7 @@ adminPayrollRouter.get('/annual/:packetId/worksheet',async(req,res)=>{
  if(detail.stale)throw new HttpError(409,'ANNUAL_PAYROLL_REVIEW_REQUIRED','Prepare a new packet before exporting.');
  res.setHeader('Cache-Control','private, no-store');res.setHeader('Content-Disposition','attachment; filename="Pioneer-Annual-Payroll-'+detail.year+'-worksheet.json"');res.json(detail);
 });
-adminPayrollRouter.post('/annual/:packetId/official-form',async(req,res)=>{
+adminPayrollRouter.post('/annual/:packetId/official-form',personnelLimit,async(req,res)=>{
  const file=await downloadOfficialAnnual(req.auth!.userId,unit(req),requireRouteParam(req,'packetId'),req.body);
  res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');
  res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition','attachment; filename="'+file.filename+'"');res.send(Buffer.from(file.pdf));

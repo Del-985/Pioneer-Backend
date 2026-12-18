@@ -1,3 +1,4 @@
+import {noSsn,ssnNotice} from './personnel-safety.js';
 import { pool } from '../../db/pool.js';
 import type {PoolClient} from 'pg';
 import {z} from 'zod';
@@ -14,10 +15,10 @@ export const rateSchema=z.object({
   employeeId:uuid,effectiveOn:day,
   hourlyCents:z.number().int().min(1).max(10000000),
   overtimeMultiplierBps:z.number().int().min(10000).max(40000).default(15000),
-  notes:z.string().trim().max(1500).optional(),
+  notes:z.string().trim().max(1500).refine(noSsn,ssnNotice).optional(),
 });
 export const periodSchema=z.object({periodStart:day,periodEnd:day,
-  notes:z.string().trim().max(2000).optional()});
+  notes:z.string().trim().max(2000).refine(noSsn,ssnNotice).optional()});
 export const journalSchema=z.object({
   expenseAccountId:uuid,payableAccountId:uuid,
 });
@@ -36,7 +37,7 @@ export function validatePeriod(start:string,end:string){
 }
 export type RateRow={id:string;employee_id:string;business_unit_id:string;
   effective_on:string;hourly_cents:string;overtime_multiplier_bps:number;notes:string|null};
-type TimeRow={id:string;employee_id:string;business_unit_id:string;user_id:string|null;
+type TimeRow={id:string;employee_id:string;business_unit_id:string;person_id:string;
   clock_in_at:Date;clock_out_at:Date|null;worked_seconds:string;unpaid_break_seconds:number;
   review_status:string};
 type RunRow={id:string;legal_entity_id:string;business_unit_id:string;
@@ -179,10 +180,10 @@ export async function getPayrollAccounts(userId:string,unit:string){
 }
 async function payrollInputs(c:PoolClient,unit:string,entity:string,start:string,end:string,allowEmpty=false){
   // Fetch every approved time entry in the entity for employees linked to this
-  // unit. Multiple business units with the same user are counted toward the
+  // unit. Multiple business units with the same payroll person are counted toward the
   // *same* weekly threshold. Unapproved hours prevent a run from closing.
   const rows=await c.query<TimeRow>(`
-    SELECT t.id,t.employee_id,t.business_unit_id,e.user_id,t.clock_in_at,
+    SELECT t.id,t.employee_id,t.business_unit_id,e.payroll_person_id AS person_id,t.clock_in_at,
       t.clock_out_at,t.review_status,t.unpaid_break_seconds,
       GREATEST(0,round(EXTRACT(EPOCH FROM(t.clock_out_at-t.clock_in_at))-
         t.unpaid_break_seconds))::bigint::text AS worked_seconds
@@ -191,9 +192,9 @@ async function payrollInputs(c:PoolClient,unit:string,entity:string,start:string
     JOIN business_units b ON b.id=t.business_unit_id AND b.legal_entity_id=$2
     WHERE (t.clock_out_at IS NULL OR t.clock_out_at>($3::date::timestamp AT TIME ZONE 'America/Detroit'))
       AND t.clock_in_at<($4::date::timestamp AT TIME ZONE 'America/Detroit')
-      AND (t.business_unit_id=$1 OR e.user_id IN (
-        SELECT DISTINCT staff.user_id FROM employees staff
-        WHERE staff.business_unit_id=$1 AND staff.user_id IS NOT NULL))
+      AND (t.business_unit_id=$1 OR e.payroll_person_id IN (
+        SELECT DISTINCT staff.payroll_person_id FROM employees staff
+        WHERE staff.business_unit_id=$1))
     ORDER BY t.clock_in_at,t.id FOR SHARE OF t`,[unit,entity,start,end]);
   const involved=rows.rows;
   if(involved.some(t=>t.review_status!=='approved'||!t.clock_out_at))
@@ -209,7 +210,7 @@ async function payrollInputs(c:PoolClient,unit:string,entity:string,start:string
       hourly_cents::text,overtime_multiplier_bps,notes FROM payroll_hourly_rates
     WHERE employee_id=ANY($1::uuid[]) AND effective_on<$2
     ORDER BY employee_id,effective_on DESC FOR SHARE`,[ids,end]);
-  const keyOf=(t:TimeRow)=>t.user_id?'user:'+t.user_id:'employee:'+t.employee_id;
+  const keyOf=(t:TimeRow)=>t.person_id;
   const compensationRows=await c.query(`SELECT * FROM payroll_shift_compensation WHERE time_entry_id=ANY($1::uuid[])`,[involved.map(e=>e.id)]);
   const compensationByEntry=new Map(compensationRows.rows.map(e=>[e.time_entry_id,e]));
   const payInputs:(PayInput&{timeEntryId:string;segmentEndAt:Date;compensationEvidence?:string})[]=[];

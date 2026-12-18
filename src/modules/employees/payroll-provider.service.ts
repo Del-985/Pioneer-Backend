@@ -1,3 +1,4 @@
+import {noSsn,ssnNotice} from './personnel-safety.js';
 import {createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import {z} from 'zod';
@@ -13,7 +14,7 @@ export const prepareProviderSchema=z.object({
   providerName:z.string().trim().min(2).max(100),
 }).strict();
 export const submitProviderSchema=z.object({
-  externalReference:z.string().trim().min(4).max(120),
+  externalReference:z.string().trim().min(4).max(120).refine(noSsn,ssnNotice),
   submittedOn:date,
 }).strict();
 export const resultRowSchema=z.object({
@@ -27,7 +28,7 @@ export const resultRowSchema=z.object({
   netCents:cents,
   paymentStatus:z.enum(['pending','paid','failed']),
   paidOn:date.nullable(),
-  statementReference:z.string().trim().min(3).max(120).nullable(),
+  statementReference:z.string().trim().min(3).max(120).refine(noSsn,ssnNotice).nullable(),
 }).strict().superRefine((row,ctx)=>{
   const sum=row.federalWithholdingCents+row.stateWithholdingCents+
     row.socialSecurityCents+row.medicareCents+row.otherDeductionsCents+row.netCents;

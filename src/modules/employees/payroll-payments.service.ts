@@ -1,3 +1,4 @@
+import {noSsn,ssnNotice} from './personnel-safety.js';
 import {env} from '../../config/env.js';
 import {socialSecurityWageBase,RULE_SET_2027_RELEASE} from './payroll-tax-math.js';
 import {statementHtml} from './payroll-statement.js';
@@ -13,14 +14,14 @@ import {localWeekKey} from './payroll-math.js';
 const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{
  const d=new Date(s+'T12:00:00Z');return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===s;
 },'Enter a valid calendar date');
-const proof=z.string().trim().min(12).max(500);
+const proof=z.string().trim().min(12).max(500).refine(noSsn,ssnNotice);
 const cents=z.number().int().min(0).max(5000000000);
 export const paymentSchema=z.object({
  requestKey:z.string().uuid(),employeeId:z.string().uuid(),payDate:date,
- method:z.enum(['check','bank_transfer','cash']),reference:z.string().trim().min(3).max(120),
+ method:z.enum(['check','bank_transfer','cash']),reference:z.string().trim().min(3).max(120).refine(noSsn,ssnNotice),
  evidenceReference:proof,grossReviewReference:proof,
  independentlyVerifiedGrossCents:cents,netPaidCents:cents,
- employeeAddress:z.string().trim().min(10).max(500),
+ employeeAddress:z.string().trim().min(10).max(500).refine(noSsn,ssnNotice),
  paymentCompleted:z.literal(true),statementDelivery:z.literal('print_and_deliver'),
 }).strict();
 export const reversalSchema=z.object({requestKey:z.string().uuid(),reason:proof,
@@ -72,7 +73,7 @@ export async function recordPayment(user:string,unit:string,run:string,raw:z.inp
   }
   const q=await c.query(`SELECT t.*,t.pay_date::text AS payday,r.period_start::text,r.period_end::text,
    l.*,t.id AS tax_id,t.native_calculation_id,
-   e.display_name,coalesce(e.user_id::text,e.id::text) AS person_key,
+   e.display_name,e.payroll_person_id::text AS person_key,
    n.regular_seconds,n.overtime_seconds,n.regular_cents,n.overtime_cents,n.pto_cents,n.pto_seconds,n.adjustment_details,n.deduction_details,
    el.school_district_code,el.school_district_basis,el.school_district_rate_bps,
    o.prior_social_security_wages_cents,o.prior_medicare_wages_cents,o.prior_futa_wages_cents,o.prior_ohio_ui_wages_cents
@@ -101,9 +102,9 @@ export async function recordPayment(user:string,unit:string,run:string,raw:z.inp
    throw conflict('The independently checked gross and actual net payment must match the approved snapshot. Differences require correction, not an override.');
   // Same legal employer/person across business units. Prevent known YTD omissions
   // while retaining the independently reconciled prior-wage opening for imports.
-  const history=await c.query(`SELECT p.pay_date::text,p.statement FROM payroll_payments p
+  const history=await c.query(`SELECT p.pay_date::text,p.statement FROM payroll_person_payments p
    LEFT JOIN payroll_payment_reversals v ON v.payment_id=p.id
-   WHERE p.legal_entity_id=$1 AND p.person_key=$2 AND v.id IS NULL
+   WHERE p.legal_entity_id=$1 AND p.stable_person=$2 AND v.id IS NULL
    AND extract(year FROM p.pay_date)=$3`,[entity.legal_entity_id,row.person_key,Number(input.payDate.slice(0,4))]);
   if(history.rows.some(p=>p.pay_date>input.payDate))throw conflict('Later payments already exist. Backdated payroll requires tax reconciliation.');
   const recordedPrior=history.rows.reduce((n,p)=>n+num(p.statement.amounts.gross_cents),0);
@@ -157,14 +158,14 @@ export async function recordPayment(user:string,unit:string,run:string,raw:z.inp
 export async function reversePayment(user:string,unit:string,id:string,raw:z.input<typeof reversalSchema>){
  const input=reversalSchema.parse(raw);await assertBusinessUnitPermission(user,unit,'payroll.payments.record');
  return tx(async c=>{await lockUnit(c,unit);
-  const q=await c.query('SELECT * FROM payroll_payments WHERE id=$1 AND business_unit_id=$2 FOR UPDATE',[id,unit]);
+  const q=await c.query('SELECT * FROM payroll_person_payments WHERE id=$1 AND business_unit_id=$2 FOR UPDATE',[id,unit]);
   if(!q.rows[0])throw new HttpError(404,'PAYMENT_NOT_FOUND','Payment not found.');
   const prior=await c.query('SELECT * FROM payroll_payment_reversals WHERE payment_id=$1 OR request_key=$2',[id,input.requestKey]);
   if(prior.rows.length){const r=prior.rows[0];if(r.payment_id===id&&r.request_key===input.requestKey&&r.reason===input.reason&&r.evidence_reference===input.evidenceReference)return{data:{id,status:'reversed'}};
    throw conflict('The payment or request already has a reversal.');}
   const p=q.rows[0];
-  const later=await c.query(`SELECT p.id FROM payroll_payments p LEFT JOIN payroll_payment_reversals v ON v.payment_id=p.id
-   WHERE p.legal_entity_id=$1 AND p.person_key=$2 AND p.id<>$3 AND p.created_at>=(SELECT created_at FROM payroll_payments WHERE id=$3) AND v.id IS NULL`,[p.legal_entity_id,p.person_key,id]);
+  const later=await c.query(`SELECT p.id FROM payroll_person_payments p LEFT JOIN payroll_payment_reversals v ON v.payment_id=p.id
+   WHERE p.legal_entity_id=$1 AND p.stable_person=$2 AND p.id<>$3 AND p.created_at>=(SELECT created_at FROM payroll_payments WHERE id=$3) AND v.id IS NULL`,[p.legal_entity_id,p.stable_person,id]);
   if(later.rows.length)throw conflict('Later recorded payroll depends on these wages. Reconcile it before reversing this payment.');
   await c.query(`INSERT INTO payroll_payment_reversals(payment_id,request_key,reason,evidence_reference,created_by_user_id)
    VALUES($1,$2,$3,$4,$5)`,[id,input.requestKey,input.reason,input.evidenceReference,user]);
@@ -204,8 +205,8 @@ export async function paymentStatement(user:string,unit:string,id:string){
 export const externalTaxSchema=z.object({requestKey:z.string().uuid(),kind:z.enum(['filing','remittance']),
  authority:z.enum(['irs','ohio','school_district','toledo','odjfs','ssa']),formName:z.string().trim().min(2).max(120),
  periodStart:date,periodEnd:date,completedOn:date,amountCents:cents.nullable(),
- confirmationReference:z.string().trim().min(3).max(120),evidenceReference:proof,
- notes:z.string().trim().max(1000).default(''),externallyCompleted:z.literal(true),
+ confirmationReference:z.string().trim().min(3).max(120).refine(noSsn,ssnNotice),evidenceReference:proof,
+ notes:z.string().trim().max(1000).refine(noSsn,ssnNotice).default(''),externallyCompleted:z.literal(true),
 }).strict().refine(x=>x.periodEnd>=x.periodStart,'Period end must be on or after its start')
  .refine(x=>x.kind!=='remittance'||x.amountCents!==null,'Remittance amount is required');
 export async function recordExternalTax(user:string,unit:string,raw:z.input<typeof externalTaxSchema>){

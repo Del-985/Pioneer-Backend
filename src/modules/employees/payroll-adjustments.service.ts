@@ -1,3 +1,4 @@
+import {noSsn,ssnNotice} from './personnel-safety.js';
 import {pool} from '../../db/pool.js';
 import type {PoolClient} from 'pg';
 import {z} from 'zod';
@@ -270,7 +271,7 @@ export async function reverseAdjustment(user:string,unit:string,id:string,
   await assertBusinessUnitPermission(user,unit,'payroll.approve');
   await assertBusinessUnitPermission(user,unit,'payroll.post');
   await assertBusinessUnitPermission(user,unit,'bookkeeping.post');
-  const validated=z.string().trim().min(12).max(2000).parse(reason);
+  const validated=z.string().trim().min(12).max(2000).refine(noSsn,ssnNotice).parse(reason);
   return runTx(async c=>{
     const entity=await lockUnit(c,unit);
     const original=await locked(c,unit,id);

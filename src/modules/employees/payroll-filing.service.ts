@@ -1,3 +1,4 @@
+import {noSsn,ssnNotice} from './personnel-safety.js';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {PoolClient} from 'pg';
@@ -17,7 +18,7 @@ export const filingInputSchema=z.object({year:z.union([z.literal(2026),z.literal
  ohioAccount:z.string().trim().max(40).default(''),toledoAccount:z.string().trim().max(40).default(''),
  allWagesIncluded:z.literal(true),ordinaryPayrollOnly:z.literal(true),form941Required:z.literal(true),
  originalReturn:z.literal(true),depositsReconciled:z.literal(true),censusVerified:z.literal(true),applyOverpaymentToNextReturn:z.literal(true),
- reviewReference:z.string().trim().min(12).max(500),
+ reviewReference:z.string().trim().min(12).max(500).refine(noSsn,ssnNotice),
 }).strict().refine(x=>x.year!==2026||x.quarter>=3,'2026 filings begin in Q3').refine(x=>!x.priorCreditCents||x.creditEvidence.length>=12,'Retain evidence for prior return credits');
 type Input=z.infer<typeof filingInputSchema>;
 const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -33,9 +34,9 @@ export async function filingSource(c:PoolClient,entity:string,start:string,end:s
  await c.query('SELECT id FROM legal_entities WHERE id=$1 FOR UPDATE',[entity]);
  const name=(await c.query('SELECT legal_name FROM legal_entities WHERE id=$1',[entity])).rows[0].legal_name;
  const units=(await c.query('SELECT id,name FROM business_units WHERE legal_entity_id=$1 ORDER BY id',[entity])).rows;
- const payments=(await c.query(`SELECT p.id,p.person_key,p.business_unit_id,p.pay_date::text,p.statement,
+ const payments=(await c.query(`SELECT p.id,p.stable_person AS person_key,p.business_unit_id,p.pay_date::text,p.statement,
   v.id AS reversal_id,l.opening_id,o.prior_social_security_wages_cents::text,o.prior_medicare_wages_cents::text${annual?',o.prior_futa_wages_cents::text,o.prior_ohio_ui_wages_cents::text':''}
-  FROM payroll_payments p LEFT JOIN payroll_payment_reversals v ON v.payment_id=p.id
+  FROM payroll_person_payments p LEFT JOIN payroll_payment_reversals v ON v.payment_id=p.id
   JOIN payroll_tax_employee_lines l ON l.calculation_id=p.calculation_id AND l.employee_id=p.employee_id
   JOIN payroll_tax_opening_wages o ON o.id=l.opening_id
   WHERE p.legal_entity_id=$1 AND p.pay_date BETWEEN $2 AND $3 ORDER BY p.pay_date,p.id`,[entity,start,end])).rows;

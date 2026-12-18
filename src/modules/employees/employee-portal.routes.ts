@@ -1,3 +1,4 @@
+import {handleOnboarding,personnelLimit} from './personnel.routes.js';
 import {ptoCreateSchema,createPtoRequest,employeePtoRequests,cancelOwnPtoRequest} from './employee-pto.service.js';
 import {employeeLeave} from './employee-leave.service.js';
 import {employeePayments,employeePaymentStatement} from './payroll-payments.service.js';
@@ -66,6 +67,8 @@ employeePortalRouter.post('/session/login',loginRateLimiter,loginAccountRateLimi
 });
 
 employeePortalRouter.use(requireEmployeePortalAuth);
+employeePortalRouter.get('/onboarding/:businessUnitId',handleOnboarding(false));
+employeePortalRouter.post('/onboarding/:businessUnitId',personnelLimit,handleOnboarding(false));
 
 employeePortalRouter.post('/session/logout',async(req,res)=>{
   await revokeSession(req.auth!.sessionId,req.auth!.userId,requestMetadata(req));

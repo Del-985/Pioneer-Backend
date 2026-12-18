@@ -37,6 +37,7 @@ app.use(cors({
   },
 }));
 app.use(requireTrustedMutationOrigin);
+app.use('/api/admin/business-units/:businessUnitId/employees/:employeeId/onboarding',express.json({limit:'6mb'}));
 app.use(express.json({
   limit: '1mb',
   verify(req, _res, buffer) {

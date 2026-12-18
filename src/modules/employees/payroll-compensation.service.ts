@@ -1,3 +1,4 @@
+import {noSsn,ssnNotice} from './personnel-safety.js';
 import {pool} from '../../db/pool.js';
 import {z} from 'zod';
 import {HttpError} from '../../lib/http-error.js';
@@ -6,7 +7,7 @@ import {crossesLocalWorkweek,localWeekKey} from './payroll-math.js';
 export const shiftCompensationSchema=z.object({
  timeEntryId:z.string().uuid(),mode:z.enum(['hourly','piece_only','hourly_plus_piece']),
  quantity:z.number().int().min(0).max(100000),pieceRateCents:z.number().int().min(0).max(1000000),
- bonusCents:z.number().int().min(0).max(50000000),evidence:z.string().trim().min(12).max(1000),
+ bonusCents:z.number().int().min(0).max(50000000),evidence:z.string().trim().min(12).max(1000).refine(noSsn,ssnNotice),
 }).strict().refine(x=>x.mode==='hourly'?x.quantity===0&&x.pieceRateCents===0:x.pieceRateCents>0)
  .refine(x=>x.quantity*x.pieceRateCents<=50000000);
 export async function listShiftCompensation(user:string,unit:string){

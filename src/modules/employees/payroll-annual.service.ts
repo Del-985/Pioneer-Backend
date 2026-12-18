@@ -1,3 +1,5 @@
+import {w2Identity} from './personnel.service.js';
+import {noSsn,ssnNotice} from './personnel-safety.js';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {PoolClient} from 'pg';
@@ -12,8 +14,8 @@ import {w2LocalRows,form940Figures,toledoFormFigures} from './payroll-annual-for
 const yearSchema=z.union([z.literal(2026),z.literal(2027)]);
 export const annualInputSchema=z.object({year:yearSchema,allWagesIncluded:z.literal(true),ordinaryOhioToledoPayroll:z.literal(true),
  identityAndWageClassificationVerified:z.literal(true),futaFullCreditVerified:z.boolean(),
- qualifiedOvertime:z.array(z.object({personKey:z.string().uuid(),premiumCents:z.number().int().min(0).max(5000000000),evidence:z.string().trim().min(12).max(500)}).strict()).max(10000),
- reviewReference:z.string().trim().min(12).max(500)}).strict().refine(x=>new Set(x.qualifiedOvertime.map(x=>x.personKey)).size===x.qualifiedOvertime.length,'Duplicate overtime reviews');
+ qualifiedOvertime:z.array(z.object({personKey:z.string().uuid(),premiumCents:z.number().int().min(0).max(5000000000),evidence:z.string().trim().min(12).max(500).refine(noSsn,ssnNotice)}).strict()).max(10000),
+ reviewReference:z.string().trim().min(12).max(500).refine(noSsn,ssnNotice)}).strict().refine(x=>new Set(x.qualifiedOvertime.map(x=>x.personKey)).size===x.qualifiedOvertime.length,'Duplicate overtime reviews');
 type Input=z.infer<typeof annualInputSchema>;
 const fail=(message:string)=>new HttpError(409,'ANNUAL_PAYROLL_REVIEW_REQUIRED',message);
 const closed=(year:number)=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York'}).format(new Date())>year+'-12-31';
@@ -76,10 +78,14 @@ export async function reviewAnnual(user:string,unit:string,id:string){const enti
 // Official downloads are generated in memory from recognized source evidence and
 // just-in-time identity input. Never store or log employee SSNs or addresses here.
 export async function downloadOfficialAnnual(user:string,unit:string,id:string,raw:unknown){
- const result=officialAnnualFormSchema.safeParse(raw);
- if(!result.success)throw new HttpError(400,'ANNUAL_FORM_INPUT_INVALID','Verify all required identity, account and form-specific reconciliation inputs. Form generation was blocked.');
- const input=result.data,entity=await scope(user,unit);
+ const lookup=z.object({kind:z.literal('form-w2'),employee:z.strictObject({personKey:z.string().uuid(),fromPersonnel:z.literal(true),password:z.string().min(1).max(512),otp:z.string().regex(/^\d{6}$/)})}).safeParse(raw);
+ const entity=await scope(user,unit);
+ if(lookup.success)await assertLegalEntityPermission(user,entity,'personnel.private');
  return tx(async c=>{
+ const value=lookup.success?{...raw as object,employee:await w2Identity(c,user,entity,lookup.data.employee.personKey,lookup.data.employee.password,lookup.data.employee.otp)}:raw;
+ const result=officialAnnualFormSchema.safeParse(value);
+ if(!result.success)throw new HttpError(400,'ANNUAL_FORM_INPUT_INVALID','Verify all required identity, account and form-specific reconciliation inputs. Form generation was blocked.');
+ const input=result.data;
   await c.query('SELECT id FROM legal_entities WHERE id=$1 FOR UPDATE',[entity]);
   const p=await load(c,entity,id),s=await source(c,entity,p.tax_year);
   if(hash(s)!==p.source_digest)throw fail('Payroll or tax evidence changed. Prepare a new packet.');

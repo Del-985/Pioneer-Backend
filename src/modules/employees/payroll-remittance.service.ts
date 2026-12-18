@@ -1,3 +1,4 @@
+import {noSsn,ssnNotice} from './personnel-safety.js';
 import {z} from 'zod';
 import type {PoolClient} from 'pg';
 import {pool} from '../../db/pool.js';
@@ -17,7 +18,7 @@ export function remittanceRole(authority:string,form:string):Role|null{
 }
 export const remittanceSchema=z.object({liabilityAccountId:z.string().uuid(),cashAccountId:z.string().uuid(),
  verifiedAccounts:z.literal(true),verifiedNotAlreadyPosted:z.literal(true),verifiedPeriodAllocation:z.literal(true),
- evidenceReference:z.string().trim().min(12).max(500)}).strict();
+ evidenceReference:z.string().trim().min(12).max(500).refine(noSsn,ssnNotice)}).strict();
 async function tx<T>(fn:(c:PoolClient)=>Promise<T>){const c=await pool.connect();try{await c.query('BEGIN');const v=await fn(c);await c.query('COMMIT');return v;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
 async function load(c:PoolClient,unit:string,id:string){
  const entity=(await c.query("SELECT u.legal_entity_id FROM business_units u JOIN legal_entities e ON e.id=u.legal_entity_id WHERE u.id=$1 AND u.status='active' FOR UPDATE OF e,u",[unit])).rows[0]?.legal_entity_id;
